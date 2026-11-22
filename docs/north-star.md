@@ -30,6 +30,20 @@ clearly taught in the prior work." The reasons are in his dissertation
   and why time.
 - `upi.tex` and `implementation.tex`: the Unified Personal Index that yanantin succeeds.
 
+## Copies are custody, and one file has many hashes (Tony; said many times, recorded 2026-11-22)
+
+Tony has given every steward this, and it has kept arriving as news, so it lives here now:
+
+- **Duplication means "someone thought this was worth saving in multiple places."** Tony keeps his files with
+  more than one custodian on purpose, ever since his original Dropbox account ended up with contested ownership.
+  **Never deduplicate.** (A February 2026 session built dedup reporting for cairn documents. That's the
+  opposite instinct, and the one to resist.)
+- **Search returns a file once, with every reference.** If one reference is stale, the others serve.
+- **A unified index maps one file to several hashes,** one per algorithm its custodians offer (Dropbox
+  `content_hash`, OneDrive `quickXorHash`, Drive `md5Checksum`, a local sha256). There is no canonical hash; that is
+  part of the heterogeneous model. Equivalence is proven by a shared algorithm, or through a readable copy that
+  bridges them. Mechanics: `docs/design-objects-change-stream.md`, "One file, many hashes".
+
 ## The customers are nested tenants, not parallel products
 
 The breakthrough of 2026-06-15: there are not "two customers with a similar problem."

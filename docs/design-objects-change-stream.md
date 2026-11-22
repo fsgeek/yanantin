@@ -52,6 +52,20 @@ cheap candidate filter. A hash transducer, run on demand over the candidates, co
 This is the query-driven enrichment pattern (`docs/hypotheses/query-driven-enrichment-small-group-find.md`):
 compute the expensive attribute only where a query needs it.
 
+### One file, many hashes (Tony, 2026-11-22)
+
+- **Duplication is a signal, not a defect:** "someone thought this was worth saving in multiple places." Tony keeps
+  his files with more than one custodian on purpose, after his original Dropbox account ended up with contested
+  ownership. Unification never deduplicates.
+- **Search returns a file once, with every reference.** If one reference is stale, another serves. The number of
+  independent custodians is information (salience, and risk: a single custodian is the case his policy guards against).
+- **The novel part: a unified object maps to several hashes, one per algorithm its custodians offer** (Dropbox
+  `content_hash`, OneDrive `quickXorHash`, Drive `md5Checksum`/`sha256Checksum`, a local sha256). There is no
+  canonical hash. Two copies are proven equal when they share an algorithm and the values match, or through a
+  **bridge**: a copy whose bytes yanantin can read, hashed every way at once. Each link records the algorithm and
+  the bridge that proved it. Without a readable copy, a match stays a *candidate* (name, size, time), labelled
+  unproven. Sync is end-to-end encrypted, so its copies are visible only through local folders.
+
 ## Declared limits
 
 - Size and mtime miss a content change that preserves both (declared in June).

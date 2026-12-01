@@ -31,7 +31,8 @@ def _now() -> str:
 
 def _call(url: str, data: bytes | None = None, extra: dict | None = None) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET")
-    req.add_header("x-api-key", KEY_FILE.read_text().strip())
+    # Unredirected: receipt downloads 303 to S3, and the key must not follow (Tessera, 2026-12-01).
+    req.add_unredirected_header("x-api-key", KEY_FILE.read_text().strip())
     for k, v in (extra or {}).items():
         req.add_header(k, v)
     try:

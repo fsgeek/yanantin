@@ -16,7 +16,24 @@ import sys
 from yanantin.infra.config import objects_database
 
 VIEW = "objects_find_md"
-BATCH = 20000
+BATCH = 2000  # ~8 s a batch; 20000 outran the driver's 60 s client timeout
+
+
+def _remove(db, keys: list[str], deleted: dict) -> None:
+    """Remove these Objects and every edge touching them; count only what existed.
+    Edges go first in the same query, so an interruption never strands an edge."""
+    # Two objects in one batch can share an edge, so edges are gathered unique first.
+    objects, edges = list(db.aql.execute(
+        """LET ids = (FOR k IN @keys LET d = DOCUMENT(Objects, k) FILTER d != null RETURN d._id)
+           LET es = UNIQUE(FLATTEN(FOR id IN ids RETURN (
+                      FOR e IN Relationships FILTER e._from == id OR e._to == id RETURN e._key)))
+           LET re = (FOR k IN es REMOVE k IN Relationships RETURN 1)
+           LET ro = (FOR id IN ids REMOVE PARSE_IDENTIFIER(id).key IN Objects RETURN 1)
+           RETURN [LENGTH(ro), LENGTH(re)]""",
+        bind_vars={"keys": keys}, max_runtime=600))[0]
+    deleted["objects"] += objects
+    deleted["edges"] += edges
+    print(json.dumps(deleted), flush=True)
 
 
 def main() -> int:
@@ -39,21 +56,18 @@ def main() -> int:
     if not args.forget:
         return 0
 
+    # One streamed read of the keys; the view lags deletes, so it is never re-queried mid-run.
+    keys = db.aql.execute(f"FOR d IN {VIEW} SEARCH d.source == @s RETURN d._key",
+                          bind_vars=src, stream=True, batch_size=BATCH, ttl=3600)
     deleted = {"objects": 0, "edges": 0}
-    while True:
-        # Edges first, so an interruption never leaves edges pointing at deleted objects.
-        r = list(db.aql.execute(
-            f"""FOR d IN {VIEW} SEARCH d.source == @s LIMIT @n
-                LET edges = (FOR e IN Relationships FILTER e._from == d._id OR e._to == d._id
-                             REMOVE e IN Relationships OPTIONS {{ignoreErrors: true}} RETURN 1)
-                REMOVE d IN Objects OPTIONS {{ignoreErrors: true}}
-                RETURN LENGTH(edges)""",
-            bind_vars={**src, "n": BATCH}, max_runtime=1800))
-        if not r:
-            break
-        deleted["objects"] += len(r)
-        deleted["edges"] += sum(r)
-        print(json.dumps(deleted), flush=True)
+    chunk: list[str] = []
+    for key in keys:
+        chunk.append(key)
+        if len(chunk) == BATCH:
+            _remove(db, chunk, deleted)
+            chunk = []
+    if chunk:
+        _remove(db, chunk, deleted)
 
     db.aql.execute("FOR d IN activity_facts FILTER d.provider_id == @s REMOVE d IN activity_facts", bind_vars=src)
     db.aql.execute("REMOVE @s IN StorageRegistrants", bind_vars=src)

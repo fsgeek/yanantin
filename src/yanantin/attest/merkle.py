@@ -1,0 +1,60 @@
+"""Merkle batches over document hashes (RFC 6962 domain separation).
+
+A batch's root is what goes to Tessera; each document keeps its inclusion proof, so one
+document can later be shown to have existed, unchanged, no later than the batch's receipt.
+Leaves are hashed with prefix 0x00 and nodes with 0x01, so an interior node can never pass
+for a document. An unpaired node is carried up a level unchanged.
+"""
+
+import hashlib
+import json
+
+Proof = list[tuple[str, str]]  # (side of the sibling: "L" or "R", sibling hash hex), leaf upward
+
+
+def document_hash(doc: dict) -> str:
+    """sha256 of the document's canonical JSON. `_rev` is ArangoDB's write counter, not content."""
+    body = {k: v for k, v in doc.items() if k != "_rev"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False).encode()).hexdigest()
+
+
+def _leaf(h: str) -> bytes:
+    return hashlib.sha256(b"\x00" + bytes.fromhex(h)).digest()
+
+
+def _node(left: bytes, right: bytes) -> bytes:
+    return hashlib.sha256(b"\x01" + left + right).digest()
+
+
+def _levels(leaves: list[str]) -> list[list[bytes]]:
+    if not leaves:
+        raise ValueError("a batch needs at least one document")
+    levels = [[_leaf(h) for h in leaves]]
+    while len(levels[-1]) > 1:
+        row = levels[-1]
+        levels.append([_node(row[i], row[i + 1]) if i + 1 < len(row) else row[i]
+                       for i in range(0, len(row), 2)])
+    return levels
+
+
+def merkle_root(leaves: list[str]) -> str:
+    return _levels(leaves)[-1][0].hex()
+
+
+def inclusion_proof(leaves: list[str], index: int) -> Proof:
+    proof: Proof = []
+    for row in _levels(leaves)[:-1]:
+        sibling = index ^ 1
+        if sibling < len(row):
+            proof.append(("L" if sibling < index else "R", row[sibling].hex()))
+        index //= 2
+    return proof
+
+
+def verify(leaf: str, proof: Proof, root: str) -> bool:
+    h = _leaf(leaf)
+    for side, sibling in proof:
+        s = bytes.fromhex(sibling)
+        h = _node(s, h) if side == "L" else _node(h, s)
+    return h.hex() == root

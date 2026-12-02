@@ -52,9 +52,27 @@ def inclusion_proof(leaves: list[str], index: int) -> Proof:
     return proof
 
 
+def _digest(h: str) -> bytes | None:
+    """32 bytes from 64 hex characters, or None for anything else."""
+    try:
+        b = bytes.fromhex(h)
+    except (TypeError, ValueError):
+        return None
+    return b if len(b) == 32 else None
+
+
 def verify(leaf: str, proof: Proof, root: str) -> bool:
-    h = _leaf(leaf)
-    for side, sibling in proof:
-        s = bytes.fromhex(sibling)
-        h = _node(s, h) if side == "L" else _node(h, s)
+    """True only if leaf, every step and root are well formed and the proof leads to root.
+    A malformed proof is refused, never read leniently (Codex's independent tests, 2026-12-02)."""
+    d = _digest(leaf)
+    if d is None:
+        return False
+    h = hashlib.sha256(b"\x00" + d).digest()
+    for step in proof:
+        if not (isinstance(step, (tuple, list)) and len(step) == 2 and step[0] in ("L", "R")):
+            return False
+        s = _digest(step[1])
+        if s is None:
+            return False
+        h = _node(s, h) if step[0] == "L" else _node(h, s)
     return h.hex() == root

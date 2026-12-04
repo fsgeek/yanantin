@@ -12,11 +12,14 @@ import json
 Proof = list[tuple[str, str]]  # (side of the sibling: "L" or "R", sibling hash hex), leaf upward
 
 
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def document_hash(doc: dict) -> str:
     """sha256 of the document's canonical JSON. `_rev` is ArangoDB's write counter, not content."""
     body = {k: v for k, v in doc.items() if k != "_rev"}
-    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"),
-                                     ensure_ascii=False).encode()).hexdigest()
+    return sha256_hex(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
 
 
 def _leaf(h: str) -> bytes:

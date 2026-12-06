@@ -17,11 +17,19 @@
 # --restart always). To initialize a fresh volume, add back for that one run:
 #   -v "$HOME/.yanantin/config/secrets/arango-objects-root:/run/secrets/arango-root:ro" \
 #   -e ARANGO_ROOT_PASSWORD_FILE=/run/secrets/arango-root \
+#
+# Bound to 127.0.0.1 only (2026-12-06). Before, -p 8532:8529 published it on every
+# interface, and the whole LAN could reach it (tested from wam-nuc: open on both of
+# WAM-THREADRIPPER's addresses, password-protected). Nothing remote needs it: remote
+# walks ship files over ssh and land locally; objects.ini says localhost. On the
+# recreate, Docker Desktop's forwarder first refused 127.0.0.1:8532 ("ports are not
+# available ... status: 500") and left the container created but stopped; a plain
+# `docker start arango-objects` a minute later worked. Check it is up before leaving.
 set -euo pipefail
 
 docker run -d --name arango-objects --restart always \
   --memory 12g --memory-swap 24g \
-  -p 8532:8529 \
+  -p 127.0.0.1:8532:8529 \
   -v yanantin-objects-data:/var/lib/arangodb3 \
   -e ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=8G \
   arangodb/enterprise:3.12.9.4

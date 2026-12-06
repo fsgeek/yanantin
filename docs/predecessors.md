@@ -77,7 +77,7 @@ Repository: `/home/tony/projects/thesis`
 
 Told by Tony to yanantin's steward. These are his account, not citations checked against the papers.
 
-- **Jeff Mogul's PhD (Stanford)** was on what we'd now call *extended attributes*: information about a file
+- **Jeff Mogul's PhD**, *Representing Information about Files* (Stanford, 1986), was on what we'd now call *extended attributes*: information about a file
   kept with the file. Mogul didn't use that term. He credited David Cheriton with helping him finish.
   Tony worked for Cheriton while Steve Deering was doing his IP Multicast work. Yanantin's
   `docs/design-extended-attributes.md` (2026-11-20) is a descendant of this idea.
@@ -86,3 +86,6 @@ Told by Tony to yanantin's steward. These are his account, not citations checked
   argue for adding SFS to AFS. Tony, then: "I was young then, and I thought it was a dumb idea. At some point
   after that I realized I was the dumb one, not Gifford's idea." The idea of finding by what a file *is*,
   across a namespace spanning many machines, is the one yanantin is still building.
+- **Where Tony cited them:** HotOS '21 (`thesis/reference/hotos21/background.tex`) cites both, with Seltzer 2009,
+  as the long-standing need for better file system search. In the final dissertation draft (`thesis-arxiv`),
+  Gifford is cited once (`implementation.tex`); Mogul's thesis is in the bibliography but no chapter cites it.

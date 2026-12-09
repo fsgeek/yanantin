@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -174,6 +175,23 @@ def refresh_local(store, overlap: float, dry: bool) -> dict:
     return {**out, **land(extra)}
 
 
+def failed_hosts(results: list[dict]) -> list[dict]:
+    """The results that count as a failed night, so the unit fails and the health notice fires.
+
+    - "failed" in a result: the walk, copy or landing failed.
+    - a nonzero exit with no landing. A landing that completed is a success even when its
+      throughput gate fails (the gate measures speed; land_full_corpus exits 1 for it).
+    - "skipped" for any reason except "same machine as ...": an unreachable host ("no
+      machine-id", e.g. ssh refused) or an unusable answer ("invalid machine-id") is a
+      machine not walked. wam-desktop went four nights unwalked as "skipped" after its
+      ssh hardening on 2026-12-03, and nobody was told.
+    """
+    return [r for r in results
+            if "failed" in r
+            or (r.get("exit") not in (None, 0) and not r.get("landing"))
+            or ("skipped" in r and not re.fullmatch(r"same machine as \S.*", str(r["skipped"])))]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--hosts", nargs="*", default=[], help="ssh aliases of machines to walk")
@@ -191,10 +209,7 @@ def main() -> int:
     if args.local:
         results.append(refresh_local(store, args.overlap, args.dry_run))
     print(json.dumps({"refresh_started": started, "machines": results}, indent=1, default=str))
-    # A landing that completed is a success even when its throughput gate fails
-    # (the gate measures speed; land_full_corpus exits 1 for it).
-    failed = [r for r in results if "failed" in r or (r.get("exit") not in (None, 0) and not r.get("landing"))]
-    return 1 if failed else 0
+    return 1 if failed_hosts(results) else 0
 
 
 if __name__ == "__main__":

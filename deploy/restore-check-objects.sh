@@ -85,6 +85,11 @@ if [ "$SOURCE" = azure ]; then
   azure get "$SNAP.tar.age" | age -d -i "$AZ_CONF/backup-age.key" | tar -C "$WORK/snap" -xf -
 else
   rsync -e "$RSYNC_SSH" -a "$R:$SNAP/" "$WORK/snap/"
+  # Since 2026-12-09 wam-nuc holds only ciphertext (snapshot.tar.age); older snapshots are plain dirs.
+  if [ -f "$WORK/snap/snapshot.tar.age" ]; then
+    age -d -i "$AZ_CONF/backup-age.key" "$WORK/snap/snapshot.tar.age" | tar -C "$WORK/snap" -xf -
+    rm -f "$WORK/snap/snapshot.tar.age"
+  fi
 fi
 
 STAGE=manifest

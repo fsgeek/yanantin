@@ -77,12 +77,22 @@ STAGE="manifest"
 SIZE="$(du -sb "$OUT" | cut -f1)"
 FILES="$(wc -l < "$OUT/MANIFEST.sha256")"
 
+# wam-nuc holds ciphertext only (2026-12-09; Pukara: for an adversary who holds the whole
+# repository, an unencrypted dump is the likeliest way they came to hold it). Same age
+# recipient as the Azure copy; the private key is only on pundit, which decrypts it in the
+# weekly restore check, the real verification. live-counts.json (counts only) stays clear.
 STAGE="copy"
-ssh -o BatchMode=yes "$REMOTE" "mkdir -p $REMOTE_ROOT"
-rsync -a "$OUT" "$REMOTE:$REMOTE_ROOT/"
+ssh -o BatchMode=yes "$REMOTE" "mkdir -p $REMOTE_ROOT/$TS"
+SENT_SHA="$(tar -C "$OUT" -cf - MANIFEST.sha256 live-counts.json dump \
+  | age -r "$(cat "$HOME/.yanantin/config/backup-age.pub")" \
+  | ssh -o BatchMode=yes "$REMOTE" "tee $REMOTE_ROOT/$TS/snapshot.tar.age | sha256sum" | cut -d' ' -f1)"
+rsync -a "$OUT/live-counts.json" "$REMOTE:$REMOTE_ROOT/$TS/"
 
 STAGE="verify-remote"
-ssh -o BatchMode=yes "$REMOTE" "cd $REMOTE_ROOT/$TS && sha256sum --quiet -c MANIFEST.sha256"
+[ -n "$SENT_SHA" ]
+STORED_SHA="$(ssh -o BatchMode=yes "$REMOTE" "sha256sum $REMOTE_ROOT/$TS/snapshot.tar.age" | cut -d' ' -f1)"
+[ "$SENT_SHA" = "$STORED_SHA" ]
+echo "$SENT_SHA  snapshot.tar.age" | ssh -o BatchMode=yes "$REMOTE" "cat > $REMOTE_ROOT/$TS/snapshot.tar.age.sha256"
 
 # Off-site copy (2026-11-20): the snapshot, age-encrypted in the pipe, to Azure blob
 # (canadacentral, cool, 30-day unlocked retention, expiry at 35 days). The SAS is

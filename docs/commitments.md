@@ -15,11 +15,11 @@ date is the delay to ask about. One waiting on someone else past its date is the
 
 | id | commitment | made | due | waiting on | evidence when done |
 |----|------------|------|-----|------------|--------------------|
-| sweep-first | First Apacheta attestation sweep: anchor every record, submit the root to Tessera, report per door from which date its records are attested (Sut'i, plaza seq 364) | 2026-12-02 | 2026-12-09 | steward | ledger file + Tessera request; report in hamutay docs/requests and the health line |
 | backup-encrypted-check | First encrypted wam-nuc backup restores cleanly on pundit | 2026-12-09 | 2026-12-13 | time (Sun 15:00Z restore check) | pundit journal: `source: wam-nuc`, 0 mismatches, snapshot ≥ 20261210 |
 | plaintext-snapshots-gone | Delete the plaintext snapshots on wam-nuc after `backup-encrypted-check` passes | 2026-12-09 | 2026-12-14 | backup-encrypted-check, then steward | `ls backups/arango-objects` shows only `snapshot.tar.age` runs |
 | rotate-apacheta-root | Rotate the Apacheta root password, exposed 2026-11-03; notify khipumaq and qhaway first | 2026-11-20 | after hamut'ay rebinds 8529 | hamut'ay (8529 rebind) | new root in db.ini; old one refused |
 | find-one-change | Change one thing for find (the server's self-description), declare the next window's end and per-session distribution, re-measure | 2026-12-08 | 2027-01-08 | steward | new prereg + result in predictions/ and results/ |
+| tessera-receipt-first | Tessera receipt for the first Apacheta batch (20261209T183405Z, request 4607df92) arrives and is kept beside the batch | 2026-12-09 | 2026-12-10 | time (daily timer fetches) | `batches/20261209T183405Z/tessera/receipt.json` |
 | tessera-verify | Verify Tessera receipts independently once its production verifier ships | 2026-11-20 | Dec 2026 | tessera | verification output beside the receipts |
 | tessera-window | Tessera pilot issuance ends ~2027-01-23 unless a successor window is registered; attestation needs one | 2026-12-09 | 2027-01-10 | steward, then tessera | a registered window, or a decision recorded here |
 
@@ -27,6 +27,7 @@ date is the delay to ask about. One waiting on someone else past its date is the
 
 | id | commitment | closed | evidence |
 |----|------------|--------|----------|
+| sweep-first | First Apacheta attestation sweep | 2026-12-09, on its date | 11,555 records in batch 20261209T183405Z; Tessera 202; daily timer yanantin-attest-apacheta (07:30 MST); ledger copied to wam-nuc |
 | find-measure | Sealed find non-use measure (due 12-07) | 2026-12-08, one day late | results/2026-12-08-find-non-use.md |
 | lan-8532 | arango-objects off the LAN | 2026-12-06 | deploy/arango-objects-run.sh; wam-nuc refused |
 | lan-clients | Move db.ini and reader.ini to 127.0.0.1 so hamut'ay can rebind 8529 | 2026-12-09 | both connect over localhost; backups kept as *.bak-20261209 |

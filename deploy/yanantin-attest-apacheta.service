@@ -1,0 +1,8 @@
+[Unit]
+Description=yanantin: attest Apacheta's records with Tessera, read-only (deploy/attest-apacheta.sh)
+
+[Service]
+Type=oneshot
+ExecStart=/home/tony/projects/yanantin/deploy/attest-apacheta.sh
+Nice=10
+TimeoutStartSec=30min

@@ -25,6 +25,7 @@ from yanantin.attest.sweep import anchor, sweep
 CREDS = Path.home() / ".yanantin/config/secrets/apacheta-attest-ro"
 LEDGER = Path.home() / ".yanantin/attest/apacheta"
 REPO = Path(__file__).resolve().parents[1]
+FINDING = 3  # exit code for a finding; anything else nonzero is an error, never a finding
 
 
 def read_documents():
@@ -64,7 +65,7 @@ def main() -> int:
         (LEDGER / "reports").mkdir(exist_ok=True)
         (LEDGER / "reports" / f"{batch}.json").write_text(json.dumps(out, indent=1))
     print(json.dumps(out, indent=1))
-    return 1 if report.tampered or report.changed or report.missing else 0
+    return FINDING if report.tampered or report.changed or report.missing else 0
 
 
 if __name__ == "__main__":

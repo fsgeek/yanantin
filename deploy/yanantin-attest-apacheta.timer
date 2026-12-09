@@ -1,0 +1,9 @@
+[Unit]
+Description=yanantin: daily Apacheta attestation sweep, clear of the 04:30 refresh and 06:15 backup
+
+[Timer]
+OnCalendar=*-*-* 07:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

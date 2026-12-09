@@ -1,0 +1,9 @@
+[Unit]
+Description=yanantin: collect wamason.com OneDrive changes via Graph delta, read-only (scripts/collect_onedrive.py)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/tony/projects/yanantin
+ExecStart=/home/tony/.local/bin/uv run --with msal --with requests python -W ignore scripts/collect_onedrive.py
+Nice=10
+TimeoutStartSec=3h

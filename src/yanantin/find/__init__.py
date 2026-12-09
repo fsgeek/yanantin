@@ -116,10 +116,10 @@ def _machine_names(db, obfuscator: StorageObfuscator, registrants: str) -> dict[
     rows = run_aql(db, f"FOR r IN @@reg RETURN [r._key, r.{name}]",
                    bind_vars={"@reg": obfuscator.collection_name(registrants)})
     names = {}
-    # The recorder and find itself register in the same catalog but hold no files.
+    # Recorders and find itself register in the same catalog but hold no files.
     not_storage = {str(RECORDER_ID), str(FIND_PROVIDER_ID)}
     for key, registrant_name in rows:
-        if key in not_storage:
+        if key in not_storage or (registrant_name or "").endswith(" recorder"):
             continue
         match = _HOST_SUFFIX.search(registrant_name or "")
         names[key] = match.group(1) if match else key[:8]
@@ -136,7 +136,10 @@ def _summarize_directories(rows: list, total: int) -> list[tuple[str, int]]:
             counts[key] = counts.get(key, 0) + n
         top = sorted(counts.items(), key=lambda kv: (-kv[1], "/".join(kv[0])))[:_TOP_DIRECTORIES]
         if depth == 1 or sum(n for _, n in top) >= _SUMMARY_SHARE * total:
-            return [("file:///" + "/".join(components), n) for components, n in top]
+            # file:// uris lose their scheme in the query; any other scheme ("onedrive:") is the
+            # first component and is put back as scheme://.
+            return [((c[0] + "//" + "/".join(c[1:])) if c and c[0].endswith(":") else "file:///" + "/".join(c), n)
+                    for c, n in top]
     return []
 
 

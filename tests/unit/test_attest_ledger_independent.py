@@ -5,7 +5,15 @@ import json
 
 import pytest
 
-from yanantin.attest.ledger import LedgerTampered, append_batch, compare, entry_hash, load
+from yanantin.attest.ledger import (
+    LedgerTampered,
+    append_batch,
+    batch_root,
+    compare,
+    entry_hash,
+    load,
+    owners,
+)
 from yanantin.attest.merkle import document_hash, inclusion_proof, merkle_root, verify
 
 
@@ -53,8 +61,8 @@ def test_load_rejects_a_ref_anchored_twice_in_receipted_batches(tmp_path, revers
     original = document_hash({"history": "original"})
     rewritten = document_hash({"history": "rewritten"})
     roots = {
-        "first": append_batch(ledger, "first", {ref: original}),
-        "second": append_batch(later_ledger, "second", {ref: rewritten}),
+        "first": append_batch(ledger, "first", {ref: original}, {ref: "Ada"}),
+        "second": append_batch(later_ledger, "second", {ref: rewritten}, {ref: "Bo"}),
     }
     assert compare({ref: rewritten}, load(ledger, {"first": roots["first"]})).changed == [ref]
     rows = _read_rows(ledger) + _read_rows(later_ledger)
@@ -65,15 +73,15 @@ def test_load_rejects_a_ref_anchored_twice_in_receipted_batches(tmp_path, revers
         load(ledger, roots)
 
 
-def _entry_leaf(collection, key, content_hash):
+def _entry_leaf(collection, key, content_hash, owner):
     canonical = json.dumps(
-        [collection, key, content_hash], ensure_ascii=False, separators=(",", ":")
+        [collection, key, content_hash, owner], ensure_ascii=False, separators=(",", ":")
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _verifies(row, root):
-    leaf = _entry_leaf(row["collection"], row["key"], row["hash"])
+    leaf = _entry_leaf(row["collection"], row["key"], row["hash"], row["owner"])
     return verify(leaf, row["proof"], root)
 
 
@@ -87,7 +95,8 @@ def _write_rows(ledger, rows):
 
 def test_append_preserves_previous_lines_and_writes_checkable_records(tmp_path):
     ledger = tmp_path / "ledger.jsonl"
-    old = {("sessions", "old"): document_hash({"history": "old"})}
+    old_ref = ("sessions", "old")
+    old = {old_ref: document_hash({"history": "old"})}
     old_root = append_batch(ledger, "first", old)
     previous_bytes = ledger.read_bytes()
     refs = [("archives", 'clé,"b"'), ("sessions", "a"), ("sessions", "b")]
@@ -102,30 +111,54 @@ def test_append_preserves_previous_lines_and_writes_checkable_records(tmp_path):
         '{"history":"b"}',
     ]
     hashes = [hashlib.sha256(doc.encode("utf-8")).hexdigest() for doc in canonical_documents]
-    leaves = [_entry_leaf(*ref, digest) for ref, digest in zip(refs, hashes, strict=True)]
+    owner_map = {refs[0]: 'Zoë,"door"', refs[1]: None}
+    leaves = [
+        _entry_leaf(*ref, digest, owner_map.get(ref))
+        for ref, digest in zip(refs, hashes, strict=True)
+    ]
     new = dict(reversed(list(zip(refs, map(document_hash, documents), strict=True))))
 
-    root = append_batch(ledger, "second", new)
+    predicted = batch_root(new, owner_map)
+    assert ledger.read_bytes() == previous_bytes
+    assert predicted == merkle_root(leaves)
+    root = append_batch(ledger, "second", new, owner_map)
 
     assert ledger.read_bytes().startswith(previous_bytes)
     first, *rows = _read_rows(ledger)
     assert first["batch"] == "first"
+    assert first["owner"] is None
     assert _verifies(first, old_root)
     assert len(rows) == len(refs)
-    assert root == merkle_root(leaves)
+    assert root == predicted
     for position, (row, ref, digest, leaf) in enumerate(zip(rows, refs, hashes, leaves, strict=True)):
         collection, key = ref
-        assert entry_hash(collection, key, digest) == leaf
+        owner = owner_map.get(ref)
+        assert entry_hash(collection, key, digest, owner) == leaf
         expected_proof = inclusion_proof(leaves, position)
         assert row == {
             "collection": collection,
             "key": key,
             "hash": digest,
+            "owner": owner,
             "batch": "second",
             "proof": json.loads(json.dumps(expected_proof)),
         }
         assert _verifies(row, root)
     assert load(ledger, {"first": old_root, "second": root}) == old | new
+    assert owners(ledger) == {old_ref: None, **dict.fromkeys(refs), **owner_map}
+
+
+def test_batch_root_commits_to_owner_for_the_same_document():
+    ref = ("sessions", "a")
+    digest = document_hash({"history": "unchanged"})
+    entries = {ref: digest}
+
+    anonymous_root = batch_root(entries)
+    assert anonymous_root == batch_root(entries, {ref: None})
+    assert anonymous_root == merkle_root([_entry_leaf(*ref, digest, None)])
+    assert entry_hash(*ref, digest) == _entry_leaf(*ref, digest, None)
+    named_roots = [batch_root(entries, {ref: name}) for name in ("Ada", "Bo")]
+    assert len({anonymous_root, *named_roots}) == 3
 
 
 @pytest.mark.parametrize(
@@ -134,13 +167,16 @@ def test_append_preserves_previous_lines_and_writes_checkable_records(tmp_path):
         ("collection", "unrelated"),
         ("key", "different-document"),
         ("hash", document_hash({"history": "rewritten"})),
+        ("owner", "Bo"),
+        ("owner", None),
     ],
-    ids=["collection", "key", "hash"],
+    ids=["collection", "key", "hash", "owner-reassigned", "owner-erased"],
 )
 def test_receipted_root_rejects_an_edited_line(tmp_path, field, replacement):
     ledger = tmp_path / "ledger.jsonl"
     root = append_batch(
-        ledger, "batch", {("sessions", "a"): document_hash({"history": "a"})}
+        ledger, "batch", {("sessions", "a"): document_hash({"history": "a"})},
+        {("sessions", "a"): "Ada"},
     )
     (original,) = _read_rows(ledger)
     assert _verifies(original, root)
@@ -173,6 +209,46 @@ def test_load_rejects_swapped_or_malformed_proof(tmp_path, edit):
     _write_rows(ledger, [edited, second])
     with pytest.raises(LedgerTampered):
         load(ledger, {"batch": root})
+
+
+def test_load_rejects_missing_owner_even_if_null_would_verify(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    ref = ("sessions", "a")
+    entries = {ref: document_hash({"history": "anonymous"})}
+    roots = {"batch": append_batch(ledger, "batch", entries)}
+    assert load(ledger, roots) == entries
+    (row,) = _read_rows(ledger)
+    assert row.pop("owner") is None
+    _write_rows(ledger, [row])
+
+    with pytest.raises(LedgerTampered):
+        load(ledger, roots)
+
+
+@pytest.mark.parametrize(
+    "owner", [False, 42, ["Ada"], {"name": "Ada"}], ids=["bool", "number", "array", "object"]
+)
+def test_load_rejects_out_of_schema_owner_even_with_a_matching_root(tmp_path, owner):
+    ledger = tmp_path / "ledger.jsonl"
+    ref = ("sessions", "a")
+    digest = document_hash({"history": "original"})
+    root = merkle_root([_entry_leaf(*ref, digest, owner)])
+    row = {"collection": ref[0], "key": ref[1], "hash": digest, "batch": "batch", "proof": []}
+    _write_rows(ledger, [row | {"owner": owner}])
+
+    with pytest.raises(LedgerTampered):
+        load(ledger, {"batch": root})
+
+
+def test_load_reports_undecodable_ledger_as_tampered(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    entries = {("sessions", "a"): document_hash({"history": "original"})}
+    roots = {"batch": append_batch(ledger, "batch", entries)}
+    assert load(ledger, roots) == entries
+    ledger.write_bytes(ledger.read_bytes() + b"\xff\n")
+
+    with pytest.raises(LedgerTampered):
+        load(ledger, roots)
 
 
 def test_batch_label_selects_the_receipted_root(tmp_path):
@@ -238,7 +314,7 @@ def test_ledger_edits_cannot_hide_a_rewrite_or_deletion(tmp_path, edit):
         "remove-line": [],
     }[edit]
     if edit == "remove-line":
-        remaining_leaf = _entry_leaf(first["collection"], first["key"], first["hash"])
+        remaining_leaf = _entry_leaf(first["collection"], first["key"], first["hash"], first["owner"])
         assert merkle_root([remaining_leaf]) != root
 
     with pytest.raises(LedgerTampered):
@@ -329,17 +405,18 @@ def test_load_rejects_a_rewritten_batch_with_regenerated_proofs(tmp_path):
         load(ledger, roots)
 
 
-def test_load_rejects_duplicate_json_members(tmp_path):
+@pytest.mark.parametrize(("field", "alternate"), [("key", "different-document"), ("owner", "Bo")])
+def test_load_rejects_duplicate_json_members(tmp_path, field, alternate):
     ledger = tmp_path / "ledger.jsonl"
     ref = ("sessions", "a")
     digest = document_hash({"history": "original"})
     roots = {"batch": append_batch(ledger, "batch", {ref: digest})}
     assert load(ledger, roots) == {ref: digest}
     (row,) = _read_rows(ledger)
-    ambiguous = '{"key":"different-document",' + json.dumps(row)[1:]
+    ambiguous = json.dumps({field: alternate})[:-1] + "," + json.dumps(row)[1:]
     assert json.loads(ambiguous) == row
     first_wins = dict(reversed(json.loads(ambiguous, object_pairs_hook=list)))
-    assert first_wins["key"] == "different-document"
+    assert first_wins[field] == alternate
     assert not _verifies(first_wins, roots["batch"])
     ledger.write_text(ambiguous + "\n", encoding="utf-8")
 

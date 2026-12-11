@@ -30,7 +30,9 @@ the wrap records *that* something was forgotten, and when, which is the honest f
    (append-only; one record per line; a run manifest with counts and sha256). Landing into arango-objects is a
    separate recorder step, and can run from WSL if Windows can't reach the database. arango-objects listens on
    127.0.0.1:8532 (deploy/arango-objects-run.sh), so check before assuming either way.
-5. **Privilege:** reading the journal needs admin or the right volume handle. Say what was needed. Don't widen it
+5. **Privilege:** reading the journal needs admin. Run un-elevated and use Windows `sudo` for that one command only,
+   telling Tony before each use (docs/windows-seat-setup.md). Keep the journal-reading part a thin ctypes layer, and
+   the parsing, gap detection and run files plain Python, so Codex can test them from WSL. Don't widen privilege
    quietly.
 
 Out of scope: the Windows *walker* (full file enumeration), cloud collectors, and any change outside the collector

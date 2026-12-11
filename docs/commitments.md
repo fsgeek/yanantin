@@ -17,7 +17,6 @@ date is the delay to ask about. One waiting on someone else past its date is the
 |----|------------|------|-----|------------|--------------------|
 | backup-encrypted-check | First encrypted wam-nuc backup restores cleanly on pundit | 2026-12-09 | 2026-12-13 | time (Sun 15:00Z restore check) | pundit journal: `source: wam-nuc`, 0 mismatches, snapshot ≥ 20261210 |
 | plaintext-snapshots-gone | Delete the plaintext snapshots on wam-nuc after `backup-encrypted-check` passes | 2026-12-09 | 2026-12-14 | backup-encrypted-check, then steward | `ls backups/arango-objects` shows only `snapshot.tar.age` runs |
-| rotate-apacheta-root | Rotate the Apacheta root password, exposed 2026-11-03; notify khipumaq and qhaway first | 2026-11-20 | after hamut'ay rebinds 8529 | hamut'ay (8529 rebind) | new root in db.ini; old one refused |
 | find-one-change | Change one thing for find (the server's self-description), declare the next window's end and per-session distribution, re-measure | 2026-12-08 | 2027-01-08 | steward | new prereg + result in predictions/ and results/ |
 | graph-mail-calendar | Mail and calendar collectors from the same Graph token (register: email collector, event and activity providers) | 2026-12-09 | 2026-12-23 | steward | raw runs + manifests, Codex tests |
 | tessera-verify | Verify Tessera receipts independently once its production verifier ships | 2026-11-20 | Dec 2026 | tessera | verification output beside the receipts |
@@ -27,6 +26,7 @@ date is the delay to ask about. One waiting on someone else past its date is the
 
 | id | commitment | closed | evidence |
 |----|------------|--------|----------|
+| rotate-apacheta-root | Apacheta root password rotated (exposed 2026-11-03) | 2026-12-11, after hamut'ay closed 8529 | new authenticates, old refused; notices to khipumaq and qhaway; hamut'ay told; old-value backups deleted |
 | tessera-receipt-first | Tessera receipt for the first Apacheta batch | 2026-12-10, on its date | batches/20261209T183405Z/tessera/receipt.json, COMPLETE, sha256 matches; a record sent to levadura to verify independently |
 | onedrive-landing | OneDrive in the index | 2026-12-09, a week early | 261,555 Objects, 523,109 edges; find shows OneDrive-wamason with coverage; landing runs nightly after collection |
 | onedrive-collector | OneDrive collector, full + delta | 2026-12-09 | 330,829 items (219,425 files) in run 20261209T213036Z; delta run: 0 changes; nightly timer 03:30 MST |

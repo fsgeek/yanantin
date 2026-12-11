@@ -19,6 +19,8 @@ date is the delay to ask about. One waiting on someone else past its date is the
 | plaintext-snapshots-gone | Delete the plaintext snapshots on wam-nuc after `backup-encrypted-check` passes | 2026-12-09 | 2026-12-14 | backup-encrypted-check, then steward | `ls backups/arango-objects` shows only `snapshot.tar.age` runs |
 | find-one-change | Change one thing for find (the server's self-description), declare the next window's end and per-session distribution, re-measure | 2026-12-08 | 2027-01-08 | steward | new prereg + result in predictions/ and results/ |
 | graph-mail-calendar | Mail and calendar collectors from the same Graph token (register: email collector, event and activity providers) | 2026-12-09 | 2026-12-23 | steward | raw runs + manifests, Codex tests |
+| attest-out-of-reach | Nightly copy of the attestation ledger and batches into Azure with unlocked immutability (Tessera's point 1: the doors run as Tony's user and can reach wam-nuc) | 2026-12-11 | 2026-12-16 | steward | blobs under yanantin/attest/ in Azure; write-only token |
+| attest-jcs | Move document hashing to RFC 8785 with a scheme version per batch (Tessera's point 2) | 2026-12-11 | 2026-12-18 | steward | docs/attestation-verify.md updated; new batches carry the scheme |
 | tessera-verify | Verify Tessera receipts independently once its production verifier ships | 2026-11-20 | Dec 2026 | tessera | verification output beside the receipts |
 | tessera-window | Tessera pilot issuance ends ~2027-01-23 unless a successor window is registered; attestation needs one | 2026-12-09 | 2027-01-10 | steward, then tessera | a registered window, or a decision recorded here |
 

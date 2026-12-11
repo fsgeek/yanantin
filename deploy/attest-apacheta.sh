@@ -8,6 +8,18 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 LEDGER="$HOME/.yanantin/attest/apacheta"
 cd "$REPO"
 OUT="$("$HOME/.local/bin/uv" run python -W ignore scripts/attest_apacheta.py 2>/dev/null | sed -n '/^{/,$p')"; RC=$?
+# Tessera's review (2026-12-03): OTS is the floor, and never block on Tessera. Every batch
+# manifest gets an OpenTimestamps proof (upgraded until Bitcoin confirms it), and a batch
+# whose Tessera submission failed, e.g. between issuance windows, is resubmitted here.
+for b in "$LEDGER"/batches/20*Z; do
+  [ -d "$b" ] || continue
+  if [ -f "$b/MANIFEST.sha256.ots" ]; then
+    "$REPO/.venv/bin/ots" upgrade "$b/MANIFEST.sha256.ots" >/dev/null 2>&1 || true
+  else
+    "$REPO/.venv/bin/ots" stamp "$b/MANIFEST.sha256" >/dev/null 2>&1 || echo "ots stamp failed for $(basename "$b") (non-fatal)"
+  fi
+  [ -f "$b/tessera/request.json" ] || python3 deploy/tessera_receipt.py submit "$b" || echo "tessera resubmit failed for $(basename "$b") (non-fatal)"
+done
 python3 deploy/tessera_receipt.py fetch "$LEDGER/batches" || echo "tessera fetch failed (non-fatal)"
 ssh -o BatchMode=yes wam-nuc "mkdir -p backups/attest-apacheta" && rsync -a "$LEDGER/" wam-nuc:backups/attest-apacheta/ \
   || echo "ledger copy to wam-nuc failed (non-fatal)"

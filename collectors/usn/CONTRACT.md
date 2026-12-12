@@ -1,11 +1,11 @@
 # USN Journal collector: the file contract
 
-Status: **draft 1, 2026-12-12**, by the Windows seat. Not yet agreed by the steward. This file is the only shared
+Status: **draft 2, 2026-12-12**, by the Windows seat. Not yet agreed by the steward. This file is the only shared
 truth between the Rust collector (this directory) and the Python side of yanantin (the recorder that lands runs into
 arango-objects, and the synthetic twin). Codex writes tests from this file, not from the code. A change here is a
 version bump of `schema`.
 
-Points marked **verify** are from documentation or memory and get checked on the rehearsal volume before draft 2.
+Points marked **verify** are from documentation or memory and get checked on the rehearsal volume before the contract is called stable.
 
 ## Rules this contract encodes
 
@@ -67,7 +67,8 @@ this file, a number). The kinds, in the order a run writes them:
 | `volume_serial` | 16 hex digits, as in `volume_key` |
 | `journal` | the `USN_JOURNAL_DATA_V2` read at start (below), or `null` if the query failed |
 | `resume_from` | `{run_id, journal_id, next_usn}` from the previous complete run's manifest, or `null` for the first run |
-| `start_usn` | the USN this run asked to read from (decimal string) |
+| `start_usn` | the USN this run asked to read from (decimal string), or `null` if the journal could not be queried |
+| `skipped_runs` | newer run directories passed over when choosing `resume_from`: a list of `{run_id, why}` (e.g. no manifest, sha256 differs, `outcome` = `error`) |
 
 `journal` object: `usn_journal_id`, `first_usn`, `next_usn`, `lowest_valid_usn`, `max_usn`, `maximum_size`,
 `allocation_delta` (decimal strings), `min_supported_major_version`, `max_supported_major_version`, `flags`
@@ -79,7 +80,7 @@ are `null`.
 
 | field | meaning |
 |---|---|
-| `reason` | `before_first_run`, `journal_recreated`, `wrapped`, or `journal_absent` |
+| `reason` | `before_first_run`, `journal_recreated`, `wrapped`, `journal_absent`, or `resume_beyond_journal` |
 | `from_usn` | last USN known to be observed (decimal string), or `null` if none ever was |
 | `to_usn` | first USN still available (decimal string), or `null` if unknown |
 | `old_journal_id`, `new_journal_id` | decimal strings; equal unless `journal_recreated` |
@@ -92,11 +93,17 @@ When each is written:
   before the collector existed is unobserved, and the record says so.
 - `journal_recreated`: previous `journal_id` ≠ current `usn_journal_id`. `from_usn` = previous `next_usn`,
   `to_usn` = current `first_usn`.
-- `wrapped`: same journal id, and previous `next_usn` < current `lowest_valid_usn`, or the read at `start_usn`
-  failed with `ERROR_JOURNAL_ENTRY_DELETED` (1181, **verify**). `from_usn` = previous `next_usn`, `to_usn` =
-  current `lowest_valid_usn`. Reading then restarts at `lowest_valid_usn`.
+- `wrapped`: same journal id, and previous `next_usn` < current `first_usn` (the first record still readable;
+  `lowest_valid_usn` is instead the first USN this journal instance ever wrote). `from_usn` = previous
+  `next_usn`, `to_usn` = current `first_usn`; reading starts at `first_usn`. Also written mid-run when a read
+  at USN *u* fails with `ERROR_JOURNAL_ENTRY_DELETED` (1181, **verify**): the journal is queried again,
+  `from_usn` = *u*, `to_usn` = the new `first_usn`, and reading continues from there.
+- `resume_beyond_journal`: same journal id, but previous `next_usn` > current `next_usn`. The journal claims
+  to be behind a point already read, so continuity can't be proven; reading starts at `first_usn`.
 - `journal_absent`: the query failed with `ERROR_JOURNAL_NOT_ACTIVE` (1179) or
-  `ERROR_JOURNAL_DELETE_IN_PROGRESS` (1178) (**verify**). Followed by a `read_error`; the run ends.
+  `ERROR_JOURNAL_DELETE_IN_PROGRESS` (1178) (**verify**). Followed by a `read_error`; the run ends. The collector
+  does not enable the journal (Windows's `fsutil usn createjournal` does that, by a person's choice); until one
+  exists, yanantin's full scan plus incremental index covers the volume.
 
 ### `usn_record` (zero or more)
 
@@ -131,16 +138,21 @@ A `parse` error stops parsing that buffer but not the run: the next read continu
 
 ### `run_end` (exactly one, last line, if the run got that far)
 
-`journal` (the query again at the end, same shape as in `run_start`), `next_usn` (where the next run resumes:
-the next-USN returned by the last read, decimal string), `last_record_timestamp_utc` (or `null`), and `outcome`
-(`complete` or `error`).
+`journal` (the query again at the end, same shape as in `run_start`, or `null`), `next_usn` (where the next run
+resumes: the next-USN returned by the last read, decimal string), `last_record_timestamp_utc` (or `null`), and
+`outcome` (`complete` or `error`).
+
+**Where a run stops reading:** at the journal's `next_usn` as queried at the start of the run (or when a read
+returns only its 8-byte next-USN). Records written while the run reads, including those caused by its own run
+directory when that is on the observed volume, belong to the next run.
 
 ## Manifest (`manifest.json`)
 
 Written last, after `records.jsonl` is closed and flushed. One JSON object:
 
 `schema` (`"yanantin.usn.manifest/1"`), `run_id`, `volume_key`, `collector_version`, `started_utc`,
-`finished_utc`, `outcome`, `journal_id`, `start_usn`, `next_usn`, `counts` (an object of numbers per `kind`, plus
+`finished_utc`, `outcome`, `journal_id`, `start_usn`, `next_usn` (decimal strings, `null` if the journal
+could not be queried), `last_record_timestamp_utc`, `counts` (an object of numbers per `kind`, plus
 `usn_record_by_major_version`), `records` (`{path: "records.jsonl", lines, bytes, sha256}`).
 
 A run is **complete** when `manifest.json` exists, parses, its `records.sha256`, `lines` and `bytes` match the file,
@@ -157,4 +169,9 @@ For consecutive complete runs A then B on the same volume: either B's first `usn
 ## Exit codes
 
 `0` complete; `2` completed with `parse` errors; `3` journal absent; `4` could not open or query (privilege
-included); `5` could not write the run directory.
+included); `5` could not write the run directory; `6` a read failed part-way (the run has `outcome: error`);
+`64` bad arguments, or not Windows.
+
+If the volume can't be opened, or its NTFS volume data can't be read, there is no volume identity and so no run
+directory: the collector writes the Win32 error to stderr and exits `4`. Every other failure is recorded in a
+run directory.

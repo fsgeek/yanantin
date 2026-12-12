@@ -1,0 +1,160 @@
+# USN Journal collector: the file contract
+
+Status: **draft 1, 2026-12-12**, by the Windows seat. Not yet agreed by the steward. This file is the only shared
+truth between the Rust collector (this directory) and the Python side of yanantin (the recorder that lands runs into
+arango-objects, and the synthetic twin). Codex writes tests from this file, not from the code. A change here is a
+version bump of `schema`.
+
+Points marked **verify** are from documentation or memory and get checked on the rehearsal volume before draft 2.
+
+## Rules this contract encodes
+
+1. **Observation is total.** Every field the USN record version defines is named, and the exact record bytes are
+   kept (`raw_b64`), so a field nobody decoded is never lost. No filtering of any path, process or reason.
+2. **A gap is never silent.** Whenever the collector cannot prove continuity with the previous run, it writes a
+   `forgotten_window` record saying what was lost, between which USNs, and the times bounding it.
+3. **Failure is a fact, never a substitute.** A failed open, query or read writes a `read_error` record and the run
+   exits non-zero. There is no mock, simulated or fallback data path, and `FSCTL_ENUM_USN_DATA` (an MFT snapshot) is
+   never presented as journal history.
+4. **The collector does not change what it observes.** Volumes are opened `GENERIC_READ` only. No
+   `FSCTL_CREATE_USN_JOURNAL`, `FSCTL_DELETE_USN_JOURNAL` or resize. Nothing is written to an observed volume unless
+   the run directory itself is on it (the default, `C:\yanantin-runs\usn\`, is; its own writes then appear in the
+   journal, which is honest and is not filtered).
+5. **Append-only.** A run directory is written once. Resume state is read from the previous run's manifest; there is
+   no mutable state file.
+
+## Layout
+
+```
+<root>/<volume_key>/<run_id>/records.jsonl    one JSON object per line, UTF-8, "\n" line ends
+<root>/<volume_key>/<run_id>/manifest.json    written last; its absence means the run is incomplete
+```
+
+- `<root>` defaults to `C:\yanantin-runs\usn` (WSL: `/mnt/c/yanantin-runs/usn`).
+- `volume_key` = `ntfs-<volume serial number, 16 hex digits, lowercase>`. Drive letters move; the serial is what
+  NTFS stamps on the volume. **verify**: take the 64-bit `VolumeSerialNumber` from `FSCTL_GET_NTFS_VOLUME_DATA`,
+  not the 32-bit one `GetVolumeInformationW` returns.
+- `run_id` = UTC start time `YYYYMMDDTHHMMSSZ`. Sorting `run_id`s sorts runs.
+
+## Encoding conventions
+
+- Every 64-bit and 128-bit integer is a **JSON string**: USNs, journal ids, timestamps and sizes as decimal, file
+  reference numbers as hex. ArangoDB and JavaScript lose precision above 2^53. 32-bit and 16-bit values are JSON
+  numbers.
+- File reference numbers: `"0x"` + 16 hex digits (V2, 64-bit) or 32 hex digits (V3/V4, `FILE_ID_128`), lowercase,
+  zero-padded, the value read little-endian. For 64-bit ones the collector also gives `mft_index` (low 48 bits,
+  decimal string) and `mft_sequence` (high 16 bits, number). Nothing is truncated.
+- Times: the raw FILETIME (100 ns ticks since 1601-01-01 UTC) as a decimal string, plus an RFC 3339 UTC string with
+  all 7 fractional digits, e.g. `"2026-12-12T21:04:05.1234567Z"`.
+- Bit fields (`reason`, `source_info`, `file_attributes`): the raw number, plus `<name>_flags`, a list of the
+  documented names of the set bits, plus `<name>_unknown_bits`, the set bits the collector has no name for
+  (a number; 0 when all are known).
+- File names are UTF-16LE in the record. `file_name` is the decoded string. If it holds an unpaired surrogate,
+  `file_name` uses U+FFFD for it and `file_name_lossy` is `true`; `raw_b64` keeps the exact bytes either way.
+
+## Records (`records.jsonl`)
+
+Every line has `schema` (`"yanantin.usn/1"`), `kind`, `run_id`, `volume_key` and `seq` (0-based line number in
+this file, a number). The kinds, in the order a run writes them:
+
+### `run_start` (exactly one, first line)
+
+| field | meaning |
+|---|---|
+| `collector_version` | the crate version |
+| `volume_path` | what was opened, e.g. `\\.\C:` |
+| `volume_guid_path` | `\\?\Volume{…}\`, when Windows gives one |
+| `volume_serial` | 16 hex digits, as in `volume_key` |
+| `journal` | the `USN_JOURNAL_DATA_V2` read at start (below), or `null` if the query failed |
+| `resume_from` | `{run_id, journal_id, next_usn}` from the previous complete run's manifest, or `null` for the first run |
+| `start_usn` | the USN this run asked to read from (decimal string) |
+
+`journal` object: `usn_journal_id`, `first_usn`, `next_usn`, `lowest_valid_usn`, `max_usn`, `maximum_size`,
+`allocation_delta` (decimal strings), `min_supported_major_version`, `max_supported_major_version`, `flags`
+(numbers), `range_track_chunk_size`, `range_track_file_size_threshold` (decimal strings). **verify**: V2 of the
+query output is returned when the output buffer is big enough for it; if only V0 comes back, the V2-only fields
+are `null`.
+
+### `forgotten_window` (zero or more, before any `usn_record`)
+
+| field | meaning |
+|---|---|
+| `reason` | `before_first_run`, `journal_recreated`, `wrapped`, or `journal_absent` |
+| `from_usn` | last USN known to be observed (decimal string), or `null` if none ever was |
+| `to_usn` | first USN still available (decimal string), or `null` if unknown |
+| `old_journal_id`, `new_journal_id` | decimal strings; equal unless `journal_recreated` |
+| `bounded_after` | RFC 3339: the latest time known to be before the loss (the previous run's last record timestamp, or its finish time), or `null` |
+| `bounded_before` | RFC 3339: the earliest time known to be after it (this run's start) |
+| `detail` | free text, e.g. the Win32 error that revealed it |
+
+When each is written:
+- `before_first_run`: no previous complete run. `from_usn` null, `to_usn` = the journal's `first_usn`. Everything
+  before the collector existed is unobserved, and the record says so.
+- `journal_recreated`: previous `journal_id` ≠ current `usn_journal_id`. `from_usn` = previous `next_usn`,
+  `to_usn` = current `first_usn`.
+- `wrapped`: same journal id, and previous `next_usn` < current `lowest_valid_usn`, or the read at `start_usn`
+  failed with `ERROR_JOURNAL_ENTRY_DELETED` (1181, **verify**). `from_usn` = previous `next_usn`, `to_usn` =
+  current `lowest_valid_usn`. Reading then restarts at `lowest_valid_usn`.
+- `journal_absent`: the query failed with `ERROR_JOURNAL_NOT_ACTIVE` (1179) or
+  `ERROR_JOURNAL_DELETE_IN_PROGRESS` (1178) (**verify**). Followed by a `read_error`; the run ends.
+
+### `usn_record` (zero or more)
+
+Common to all versions: `record_length`, `major_version`, `minor_version` (numbers), `file_reference_number`,
+`parent_file_reference_number` (hex strings), `usn` (decimal string), `reason`, `reason_flags`,
+`reason_unknown_bits`, `source_info`, `source_info_flags`, `source_info_unknown_bits`, `raw_b64` (base64 of exactly
+`record_length` bytes).
+
+- **V2** (`USN_RECORD_V2`, 64-bit references) and **V3** (`USN_RECORD_V3`, 128-bit references) add: `timestamp`,
+  `timestamp_utc`, `security_id`, `file_attributes`, `file_attributes_flags`, `file_attributes_unknown_bits`,
+  `file_name_length`, `file_name_offset` (numbers, in bytes, as in the record), `file_name`, `file_name_lossy`.
+  V2 also adds `mft_index` and `mft_sequence`.
+- **V4** (`USN_RECORD_V4`, range tracking) adds instead: `remaining_extents` (number), `number_of_extents`,
+  `extent_size` (numbers), `extents` (list of `{offset, length}`, decimal strings). V4 has no timestamp, name or
+  attributes. **verify**: V4 records appear only when range tracking is on for the volume, and accompany a V3
+  record rather than replacing it.
+- A major version the collector doesn't know is still written, with only the common header fields that are safe to
+  read (`record_length`, `major_version`, `minor_version`) plus `raw_b64`, and `undecoded: true`.
+
+### `read_error` (zero or more)
+
+| field | meaning |
+|---|---|
+| `stage` | `open`, `query`, `read`, or `parse` |
+| `win32_error` | number, or `null` for `parse` |
+| `message` | the system's text for it, or the parser's |
+| `at_usn` | decimal string, or `null` |
+| `offset` | for `parse`: byte offset in the buffer where parsing stopped, else `null` |
+| `raw_b64` | for `parse`: the unparsed remainder of that buffer |
+
+A `parse` error stops parsing that buffer but not the run: the next read continues from the buffer's next-USN.
+
+### `run_end` (exactly one, last line, if the run got that far)
+
+`journal` (the query again at the end, same shape as in `run_start`), `next_usn` (where the next run resumes:
+the next-USN returned by the last read, decimal string), `last_record_timestamp_utc` (or `null`), and `outcome`
+(`complete` or `error`).
+
+## Manifest (`manifest.json`)
+
+Written last, after `records.jsonl` is closed and flushed. One JSON object:
+
+`schema` (`"yanantin.usn.manifest/1"`), `run_id`, `volume_key`, `collector_version`, `started_utc`,
+`finished_utc`, `outcome`, `journal_id`, `start_usn`, `next_usn`, `counts` (an object of numbers per `kind`, plus
+`usn_record_by_major_version`), `records` (`{path: "records.jsonl", lines, bytes, sha256}`).
+
+A run is **complete** when `manifest.json` exists, parses, its `records.sha256`, `lines` and `bytes` match the file,
+and `outcome` is `complete`. Only a complete run is used as `resume_from`. A run with `outcome: error` still has a
+manifest (its facts are real), but the next run resumes from the last complete one, and continuity is judged from
+there.
+
+## Continuity (what "no duplicates, no silent gap" means)
+
+For consecutive complete runs A then B on the same volume: either B's first `usn_record` has `usn` ≥ A's
+`next_usn` and B's `start_usn` = A's `next_usn`, or B contains a `forgotten_window` whose `from_usn` = A's
+`next_usn`. No `usn` appears in both A and B.
+
+## Exit codes
+
+`0` complete; `2` completed with `parse` errors; `3` journal absent; `4` could not open or query (privilege
+included); `5` could not write the run directory.

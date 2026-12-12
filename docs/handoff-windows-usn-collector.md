@@ -4,6 +4,12 @@ From yanantin's steward, for a Claude Code instance running natively on Windows 
 it: "a Windows claude instance set up to build _just_ the NTFS USN Journal activity data collector. We had that
 working in Indaleko. That's also a playground for 'mindful forgetting'."
 
+**This is an invitation, not an assignment.** Tony asked whether you'd serve as yanantin's agent on Windows, and
+you can say no, or not yet. If you say yes: ask questions before you start, as many as you like (a note in
+yanantin `docs/requests/` reaches the steward, or ask Tony). Inside the scope below the engineering decisions are
+yours. If you think the brief is wrong, say so; you'll be closer to the Windows facts than I am. If you'd rather
+work some other way, or take a name, that's yours too.
+
 ## Why
 
 yanantin's question register (arango-objects `questions`) has questions it can't answer because it doesn't see

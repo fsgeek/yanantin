@@ -16,7 +16,13 @@ capture what the source offers (qhaway: "Capture what's been offered").
   `user.xdg.referrer.url` on downloads.
 
 ## Decisions
-1. **Every attribute name is captured**, with its size. Silence would read as "none".
+1. **Every attribute name is captured**, with its size. Silence would read as "none". **Directories included**:
+   on NTFS a directory can carry named `$DATA` streams beside its `$I30` index (few tools show them, which is why
+   malware uses them), and on Linux and macOS directories carry xattrs too. A Windows walker enumerates streams
+   (`FindFirstStreamW`) on every entry, directories as well as files. Tony, 2026-12-12, who has implemented NTFS
+   name parsing: a colon may be part of a POSIX-namespace name (`foo:bar` as a directory) or stream syntax
+   (`whine:Zone.Identifier:$DATA`), so stream names come from the stream enumeration API, never from splitting a
+   path on `:`.
 2. **Values ≤ 64 KiB are kept** (base64 for binary; also decoded when the format is known: binary plist for
    WhereFroms, `key=value` text for quarantine and Zone.Identifier). **Larger values** (resource forks,
    Finder data) are kept as size + sha256 only. That's a declared loss, recorded on the record: `value_omitted:

@@ -224,11 +224,21 @@ pub fn run<S: Source>(src: &mut S, id: &Identity, opts: &Options, now: &mut dyn 
                         }
                     }
                 }
+                // A buffer can run past the bound: records at or after it belong to the next run.
+                let mut reached_bound = false;
                 for r in decoded.records {
+                    if usn_of(&r).is_some_and(|u| u >= bound) {
+                        reached_bound = true;
+                        break;
+                    }
                     if let Some(ts) = r.get("timestamp_utc").and_then(Value::as_str) {
                         last_ts = Some(ts.to_string());
                     }
                     w.write("usn_record", r)?;
+                }
+                if reached_bound {
+                    cur = bound;
+                    break;
                 }
                 if let Some(e) = decoded.error {
                     parse_errors += 1;
@@ -257,8 +267,20 @@ pub fn run<S: Source>(src: &mut S, id: &Identity, opts: &Options, now: &mut dyn 
     } else {
         ("complete", EXIT_COMPLETE)
     };
-    let end_journal = src.query().ok().and_then(|b| Journal::from_bytes(&b).ok());
+    // The closing query is informational: if it fails, that is a recorded fact, but every record in the range
+    // was already read, so it changes neither the outcome nor the exit code.
+    let end_journal = match requery(src) {
+        Ok(j) => Some(j),
+        Err((code, message)) => {
+            w.write("read_error", read_error("query", code, &message, None, None, None))?;
+            None
+        }
+    };
     end(w, now, &started_utc, end_journal.as_ref(), Some(j.usn_journal_id), Some((plan.start_usn, cur)), last_ts, outcome, run_dir, code)
+}
+
+fn usn_of(r: &Map<String, Value>) -> Option<i64> {
+    r.get("usn").and_then(Value::as_str).and_then(|s| s.parse().ok())
 }
 
 /// Query the journal again mid-run.

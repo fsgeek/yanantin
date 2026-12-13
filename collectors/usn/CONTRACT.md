@@ -1,6 +1,6 @@
 # USN Journal collector: the file contract
 
-Status: **draft 3, 2026-12-12**, by the Windows seat. Not yet agreed by the steward. This file is the only shared
+Status: **draft 4, 2026-12-12**, by the Windows seat. Not yet agreed by the steward. This file is the only shared
 truth between the Rust collector (this directory) and the Python side of yanantin (the recorder that lands runs into
 arango-objects, and the synthetic twin). Codex writes tests from this file, not from the code. A change here is a
 version bump of `schema`.
@@ -23,7 +23,8 @@ Points marked **verified** were checked there (a 1 GB VHDX, Windows 11 build 263
    the run directory itself is on it (the default, `C:\yanantin-runs\usn\`, is; its own writes then appear in the
    journal, which is honest and is not filtered).
 5. **Append-only.** A run directory is written once. Resume state is read from the previous run's manifest; there is
-   no mutable state file.
+   no mutable state file. A run whose `run_id` directory already exists (a second start within the same second)
+   does not touch it: it exits `5`.
 
 ## Layout
 
@@ -49,7 +50,8 @@ Points marked **verified** were checked there (a 1 GB VHDX, Windows 11 build 263
 - Times: the raw FILETIME (100 ns ticks since 1601-01-01 UTC) as a decimal string, plus an RFC 3339 UTC string with
   all 7 fractional digits, e.g. `"2026-12-12T21:04:05.1234567Z"`.
 - Bit fields (`reason`, `source_info`, `file_attributes`): the raw number, plus `<name>_flags`, a list of the
-  documented names of the set bits, plus `<name>_unknown_bits`, the set bits the collector has no name for
+  documented names of the set bits (the Windows SDK constant without its prefix: `USN_REASON_FILE_CREATE` is
+  `FILE_CREATE`, `FILE_ATTRIBUTE_ARCHIVE` is `ARCHIVE`), in ascending bit order, plus `<name>_unknown_bits`, the set bits the collector has no name for
   (a number; 0 when all are known).
 - File names are UTF-16LE in the record. `file_name` is the decoded string. If it holds an unpaired surrogate,
   `file_name` uses U+FFFD for it and `file_name_lossy` is `true`; `raw_b64` keeps the exact bytes either way.
@@ -75,8 +77,12 @@ this file, a number). The kinds, in the order a run writes them:
 `journal` object: `usn_journal_id`, `first_usn`, `next_usn`, `lowest_valid_usn`, `max_usn`, `maximum_size`,
 `allocation_delta` (decimal strings), `min_supported_major_version`, `max_supported_major_version`, `flags`
 (numbers), `range_track_chunk_size`, `range_track_file_size_threshold` (decimal strings). V2 of the query output
-is returned when the output buffer is big enough for it (**verified**); if only V0 comes back, the V2-only fields
-are `null`.
+is returned when the output buffer is big enough for it (**verified**). V1 adds `min_supported_major_version` and
+`max_supported_major_version`; V2 adds `flags` and the two `range_track_` fields. Fields the returned version
+lacks are `null`.
+
+**Absent values.** Every field this contract lists for a record kind is always present. When its value is
+unknown or not applicable (no volume GUID path, no old journal id, no previous run), it is `null`, never omitted.
 
 ### `forgotten_window` (zero or more)
 
@@ -154,12 +160,20 @@ A `parse` error stops parsing that buffer but not the run: the next read continu
 ### `run_end` (exactly one, last line, if the run got that far)
 
 `journal` (the query again at the end, same shape as in `run_start`, or `null`), `next_usn` (where the next run
-resumes: the next-USN returned by the last read, decimal string), `last_record_timestamp_utc` (or `null`), and
+resumes, decimal string: the next-USN returned by the last read, or the bound below if the last read ran past it), `last_record_timestamp_utc` (or `null`), and
 `outcome` (`complete` or `error`).
 
-**Where a run stops reading:** at the journal's `next_usn` as queried at the start of the run (or when a read
-returns only its 8-byte next-USN). Records written while the run reads, including those caused by its own run
-directory when that is on the observed volume, belong to the next run.
+**Where a run stops reading:** at the *bound*, the journal's `next_usn` as queried at the start of the run (or
+when a read returns only its 8-byte next-USN). Records written while the run reads, including those caused by its
+own run directory when that is on the observed volume, belong to the next run. A read can return records at or
+past the bound in the same buffer: they are not written (nor anything after them in that buffer, parse errors
+included), and `next_usn` is the bound. Records are placed by their position in the buffer: a record with no
+readable `usn` (an unknown major version) is written if it comes before the first record at or past the bound,
+and not otherwise.
+
+**The closing query** is informational. If it fails, `journal` is `null` and a `read_error` with stage `query`
+comes immediately before `run_end`; every record in the range was already read, so it changes neither `outcome`
+nor the exit code.
 
 ## Manifest (`manifest.json`)
 
@@ -167,11 +181,12 @@ Written last, after `records.jsonl` is closed and flushed. One JSON object:
 
 `schema` (`"yanantin.usn.manifest/1"`), `run_id`, `volume_key`, `collector_version`, `started_utc`,
 `finished_utc`, `outcome`, `journal_id`, `start_usn`, `next_usn` (decimal strings, `null` if the journal
-could not be queried), `last_record_timestamp_utc`, `counts` (an object of numbers per `kind`, plus
-`usn_record_by_major_version`), `records` (`{path: "records.jsonl", lines, bytes, sha256}`).
+could not be queried), `last_record_timestamp_utc`, `counts` (an object of numbers per `kind`; a kind with
+no lines is omitted. Plus `usn_record_by_major_version`, always present, keyed by major version as a string), `records` (`{path: "records.jsonl", lines, bytes, sha256}`).
 
 A run is **complete** when `manifest.json` exists, parses, its `records.sha256`, `lines` and `bytes` match the file,
-and `outcome` is `complete`. Only a complete run is used as `resume_from`. A run with `outcome: error` still has a
+and `outcome` is `complete`. Parse errors alone leave `outcome` `complete` (exit `2`): the unparsed bytes are kept
+in the `read_error`, and reading went on. Only a complete run is used as `resume_from`. A run with `outcome: error` still has a
 manifest (its facts are real), but the next run resumes from the last complete one, and continuity is judged from
 there.
 
@@ -179,7 +194,8 @@ there.
 
 For consecutive complete runs A then B on the same volume: either B's first `usn_record` has `usn` ≥ A's
 `next_usn` and B's `start_usn` = A's `next_usn`, or B contains a `forgotten_window` whose `from_usn` = A's
-`next_usn`. No `usn` appears in both A and B.
+`next_usn`. If A and B share a journal id, no `usn` appears in both. (USNs restart in a recreated journal, so
+across a `journal_recreated` window a number can recur; it names a different record.)
 
 ## Exit codes
 

@@ -11,3 +11,11 @@ reused. The parent reference likewise, so a directory rename moves its children 
 
 If the volume's journal or serial changes (reformat, journal recreated), that's a new identity space, and the
 forgotten-window record already marks it.
+
+**And the tunnel cache** (Tony: "the confound that is the tunnel cache"). When a file is deleted or renamed away and
+a new file takes its name in the same directory within the tunneling window (about 15 seconds by default), NTFS gives
+the new file the old one's creation time and short name. So a new file reference can carry an old creation time.
+For the contract: the journal's create record under the new reference is the truth about when that file began, and
+the collector reports raw creation times as observed, never "corrected". For the recorder (mine): when a walked
+creation time is older than the journal's create for the same reference, both are kept and the mismatch is recorded,
+not resolved. It's tunneling's fingerprint, and often evidence of a save-through-a-temp-file.

@@ -84,9 +84,13 @@ There is one unit, the **run**, and two ways of producing runs.
   with volume handles opened `GENERIC_READ`, no FSCTL that changes anything, no network, no name lookups by file
   id. It writes runs and stops. It's a built `.exe` installed in an admin-only directory. Landing, joining and name
   resolution all happen unprivileged on the yanantin side.
-- **Unprivileged mode: reserved, not built.** `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL` works unelevated but withholds
-  every file name, and may also omit records for files the account can't open (**verify**; this decides whether
-  the mode is ever built). If it is, the collector resolves names as records arrive (`OpenFileById`, then
+- **Unprivileged mode: reserved, not built.** `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL` works unelevated (through a
+  handle on the root directory) and withholds every file name, but **omits no records** (**verified** 2026-12-12 on
+  C:: `testvol/omission-probe.ps1` then `omission-compare.py`. 284,251 records were identical in USN, file
+  reference and reason between a privileged and an unprivileged read of the same range, including all 11 records
+  of a file the unelevated account could not open; an earlier comparison of 91,136 records agreed too). It always
+  returns V2 records. So the mode's only cost is names. The steward's decision stands (privileged, because names
+  of short-lived files are provenance), but the mode is now known to be complete. If it is ever built, the collector resolves names as records arrive (`OpenFileById`, then
   `GetFinalPathNameByHandle`), and `name_source` says where each name came from.
 
 ## Encoding conventions

@@ -54,3 +54,11 @@ is still unconfirmed.
   wam-mac before relying on it).
 - Graph-side join: an attachment's hash ↔ a file's hash (same-file links) is the stronger trail; it needs the
   mail collector.
+
+## Acceptance check for the Windows walker (planted 2026-12-12)
+
+Tony planted a named `$DATA` stream on a directory, to check against real data rather than a synthetic case: a stream
+named `foo` on his top-level source directory on WAM-THREADRIPPER's C: drive, made with `echo foo > ./source:foo` from
+a bash shell. Confirmed from PowerShell: 4 bytes, `66 6f 6f 0a` ("foo" and a Unix newline). The walker passes when
+that directory's record lists a stream `foo`, size 4, with that value. A walker that finds nothing there doesn't look
+at directories.

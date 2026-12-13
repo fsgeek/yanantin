@@ -1,6 +1,10 @@
 # USN Journal collector: the file contract
 
-Status: **draft 4, 2026-12-12**, by the Windows seat. Not yet agreed by the steward. This file is the only shared
+Status: **draft 5, 2026-12-12**, by the Windows seat, written to the steward's answers of the same day
+(`docs/requests/2026-12-12-to-windows-seat-privileged-small.md`,
+`docs/requests/2026-12-12-to-windows-seat-identity-is-the-file-reference.md`). Draft 5 adds the service and changes
+the file format, so the schemas move to `/2`. **The collector still implements draft 4** (`/1`, one-shot, plain
+JSONL) until the service is built; the draft-5 parts are marked **(draft 5)**. This file is the only shared
 truth between the Rust collector (this directory) and the Python side of yanantin (the recorder that lands runs into
 arango-objects, and the synthetic twin). Codex writes tests from this file, not from the code. A change here is a
 version bump of `schema`.
@@ -25,6 +29,19 @@ Points marked **verified** were checked there (a 1 GB VHDX, Windows 11 build 263
 5. **Append-only.** A run directory is written once. Resume state is read from the previous run's manifest; there is
    no mutable state file. A run whose `run_id` directory already exists (a second start within the same second)
    does not touch it: it exits `5`.
+6. **Identity is the file reference, never the name.** **(draft 5)** An object is `(volume serial, file reference
+   number)`, where the file reference includes its sequence number (MFT record numbers are reused; the sequence
+   tells the uses apart). A name is an attribute observed at a time. In a replace-rename (`rename x y` when `y`
+   exists) the journal shows two objects: the old `y`'s delete under its reference, and `x`'s rename to `y` under
+   `x`'s. The parent reference is identity too, so a directory rename moves its children without renaming them. A
+   new journal or volume serial starts a new identity space; a `forgotten_window` marks it.
+7. **Names and times are recorded exactly as logged.** **(draft 5)** `file_name` is what NTFS wrote in that record.
+   No name is derived from another (short from long, or the reverse), and no time is "corrected". This matters
+   because of the tunnel cache: when a file is deleted or renamed away and a new file takes its name in the same
+   directory within about 15 seconds, NTFS gives the new file the old one's creation time and short name, and a
+   rename made through the short name keeps the old long name. So a name or a creation time can come from the
+   cache, not from the operation. The record says what NTFS logged; reconciling it with walks is the recorder's
+   job.
 
 ## Layout
 
@@ -33,11 +50,44 @@ Points marked **verified** were checked there (a 1 GB VHDX, Windows 11 build 263
 <root>/<volume_key>/<run_id>/manifest.json    written last; its absence means the run is incomplete
 ```
 
+**(draft 5)** `records.jsonl` becomes `records.jsonl.gz`: the same lines, gzip-compressed as a single member. gzip is
+chosen because both sides read it with nothing extra (Python's standard library; a pure-Rust encoder), and because
+this JSON compresses well. The first run on C: produced JSONL 9.2 times the size of the journal it recorded, about
+30 to 40 GiB a day raw. And `<root>/<volume_key>/collector.lock`: held exclusively, open, by a running collector
+(one-shot or service) for that volume. It holds no state and is never read for resume; it exists so that two
+collectors can't read the same range at once.
+
 - `<root>` defaults to `C:\yanantin-runs\usn` (WSL: `/mnt/c/yanantin-runs/usn`).
 - `volume_key` = `ntfs-<volume serial number, 16 hex digits, lowercase>`. Drive letters move; the serial is what
   NTFS stamps on the volume: the 64-bit `VolumeSerialNumber` from `FSCTL_GET_NTFS_VOLUME_DATA`, not the 32-bit
   one `GetVolumeInformationW` returns (**verified**: equals `fsutil fsinfo ntfsinfo`'s "NTFS Volume Serial Number").
-- `run_id` = UTC start time `YYYYMMDDTHHMMSSZ`. Sorting `run_id`s sorts runs.
+- `run_id` = UTC start time `YYYYMMDDTHHMMSSZ`. Sorting `run_id`s sorts runs. A service never starts two runs in
+  the same second (it rotates at most once a second), so ids stay unique.
+
+## Modes: one-shot and service (draft 5)
+
+There is one unit, the **run**, and two ways of producing runs.
+
+- **One-shot** (`yanantin-usn --volume C:`): one run, bounded as described under `run_end` (the journal's
+  `next_usn` at the start), then exit. As draft 4.
+- **Service** (a Windows service, or `--service` in a console for testing): a stream of runs, back to back. Each
+  run reads continuously, waiting in the kernel for new records (`FSCTL_READ_USN_JOURNAL` with
+  `BytesToWaitFor`/`Timeout`, no polling loop), and ends at a **rotation**: when it has written `rotate_bytes` of
+  uncompressed JSONL or been open `rotate_seconds` (defaults 64 MiB and 600 s), at a record boundary. Its bound
+  is then the USN of the first record it did not write, which is its `next_usn`. The next run starts at once at
+  that USN. Consecutive runs therefore continue exactly, and the continuity rule below applies unchanged.
+- **Stopping the service** seals the current run (`run_end`, manifest) before exit. A crash leaves a run without a
+  manifest; the next start resumes from the last complete run and reads that range again. That's allowed, because
+  continuity is judged between complete runs. Downtime is covered by the normal rules: if the journal wrapped while
+  the service was down, the next run's `forgotten_window` (`wrapped`) says how much was lost.
+- **Privilege.** The service is privileged and kept small (steward, 2026-12-12). It runs only the journal reader,
+  with volume handles opened `GENERIC_READ`, no FSCTL that changes anything, no network, no name lookups by file
+  id. It writes runs and stops. It's a built `.exe` installed in an admin-only directory. Landing, joining and name
+  resolution all happen unprivileged on the yanantin side.
+- **Unprivileged mode: reserved, not built.** `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL` works unelevated but withholds
+  every file name, and may also omit records for files the account can't open (**verify**; this decides whether
+  the mode is ever built). If it is, the collector resolves names as records arrive (`OpenFileById`, then
+  `GetFinalPathNameByHandle`), and `name_source` says where each name came from.
 
 ## Encoding conventions
 
@@ -58,7 +108,7 @@ Points marked **verified** were checked there (a 1 GB VHDX, Windows 11 build 263
 
 ## Records (`records.jsonl`)
 
-Every line has `schema` (`"yanantin.usn/1"`), `kind`, `run_id`, `volume_key` and `seq` (0-based line number in
+Every line has `schema` (`"yanantin.usn/1"`; `/2` in draft 5), `kind`, `run_id`, `volume_key` and `seq` (0-based line number in
 this file, a number). The kinds, in the order a run writes them:
 
 ### `run_start` (exactly one, first line)
@@ -134,7 +184,10 @@ Common to all versions: `record_length`, `major_version`, `minor_version` (numbe
 - **V2** (`USN_RECORD_V2`, 64-bit references) and **V3** (`USN_RECORD_V3`, 128-bit references) add: `timestamp`,
   `timestamp_utc`, `security_id`, `file_attributes`, `file_attributes_flags`, `file_attributes_unknown_bits`,
   `file_name_length`, `file_name_offset` (numbers, in bytes, as in the record), `file_name`, `file_name_lossy`.
-  V2 also adds `mft_index` and `mft_sequence`.
+  V2 also adds `mft_index` and `mft_sequence`. **(draft 5)** V3 adds them too when the 128-bit reference's upper 64
+  bits are zero (always, on NTFS), so identity can be compared across versions; on a volume where they aren't zero
+  they're `null`. **(draft 5)** `name_source`: where `file_name` came from: `record` (always, in the privileged
+  collector), and in a future unprivileged mode `file_id_lookup` or `unavailable` (with `name_unavailable_reason`).
 - **V4** (`USN_RECORD_V4`, range tracking) adds instead: `remaining_extents` (number), `number_of_extents`,
   `extent_size` (numbers), `extents` (list of `{offset, length}`, decimal strings). V4 has no timestamp, name or
   attributes. **Verified**: V4 records appear only when range tracking is on for the volume
@@ -179,10 +232,14 @@ nor the exit code.
 
 Written last, after `records.jsonl` is closed and flushed. One JSON object:
 
-`schema` (`"yanantin.usn.manifest/1"`), `run_id`, `volume_key`, `collector_version`, `started_utc`,
+`schema` (`"yanantin.usn.manifest/1"`; `/2` in draft 5), `run_id`, `volume_key`, `collector_version`, `started_utc`,
 `finished_utc`, `outcome`, `journal_id`, `start_usn`, `next_usn` (decimal strings, `null` if the journal
 could not be queried), `last_record_timestamp_utc`, `counts` (an object of numbers per `kind`; a kind with
-no lines is omitted. Plus `usn_record_by_major_version`, always present, keyed by major version as a string), `records` (`{path: "records.jsonl", lines, bytes, sha256}`).
+no lines is omitted. Plus `usn_record_by_major_version`, always present, keyed by major version as a string), `records` (`{path: "records.jsonl", lines, bytes, sha256}`). **(draft 5)** `{path: "records.jsonl.gz", lines,
+bytes, sha256, stored_bytes, stored_sha256}`: `lines`, `bytes` and `sha256` describe the uncompressed JSONL (what a
+reader sees after decompression), and `stored_bytes` and `stored_sha256` describe the file on disk. Both must match
+for the run to be complete. Also `mode` (`one-shot` or `service`) and, for a service run, `ended_by` (`rotate_bytes`,
+`rotate_seconds`, or `stop`).
 
 A run is **complete** when `manifest.json` exists, parses, its `records.sha256`, `lines` and `bytes` match the file,
 and `outcome` is `complete`. Parse errors alone leave `outcome` `complete` (exit `2`): the unparsed bytes are kept
@@ -201,7 +258,8 @@ across a `journal_recreated` window a number can recur; it names a different rec
 
 `0` complete; `2` completed with `parse` errors; `3` journal absent; `4` could not open or query (privilege
 included); `5` could not write the run directory; `6` a read failed part-way (the run has `outcome: error`);
-`64` bad arguments, or not Windows.
+`7` another collector holds this volume's `collector.lock` **(draft 5)**; `64` bad arguments, or not Windows. A
+service reports these codes to the service control manager when it stops.
 
 If the volume can't be opened, or its NTFS volume data can't be read, there is no volume identity and so no run
 directory: the collector writes the Win32 error to stderr and exits `4`. Every other failure is recorded in a

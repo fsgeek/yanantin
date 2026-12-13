@@ -143,24 +143,27 @@ pub fn plan(prev: Option<&Resume>, j: &Journal, run_started_utc: &str) -> Plan {
     Plan { start_usn: p.next_usn, windows: vec![] }
 }
 
-/// A read at `at_usn` failed with `ERROR_JOURNAL_ENTRY_DELETED`: the journal wrapped past it (before or
-/// during this run). `j` is the journal queried again after the failure; reading restarts at its `first_usn`.
+/// The journal wrapped past `from_usn` while this run was reading. Two ways this is seen: a read fails with
+/// `ERROR_JOURNAL_ENTRY_DELETED`, or a read at USN 0 *succeeds* but NTFS has silently skipped the purged
+/// entries and returns records from `to_usn` on (`StartUsn = 0` means "first available record"). `j` is the
+/// journal queried again after the read.
 pub fn wrapped_during_read(
-    at_usn: i64,
+    from_usn: i64,
+    to_usn: i64,
     j: &Journal,
     bounded_after: Option<String>,
     now_utc: &str,
-    win32_error: u32,
+    detail: String,
 ) -> ForgottenWindow {
     ForgottenWindow {
         reason: Reason::Wrapped,
-        from_usn: Some(at_usn),
-        to_usn: Some(j.first_usn),
+        from_usn: Some(from_usn),
+        to_usn: Some(to_usn),
         old_journal_id: Some(j.usn_journal_id),
         new_journal_id: Some(j.usn_journal_id),
         bounded_after,
         bounded_before: now_utc.to_string(),
-        detail: format!("read at USN {at_usn} failed with Win32 error {win32_error}; the journal now starts at {}", j.first_usn),
+        detail,
     }
 }
 

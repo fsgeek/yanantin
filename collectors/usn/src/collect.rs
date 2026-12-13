@@ -9,6 +9,13 @@
 //!   own writes (when the run directory is on the observed volume) can't keep it reading forever.
 //! - A failed read is a `read_error` and an `error` outcome; `ERROR_JOURNAL_ENTRY_DELETED` is a wrap, written
 //!   as a `forgotten_window`, after which reading continues from the journal's new `first_usn`.
+//! - A read at USN 0 is the exception: NTFS treats `StartUsn = 0` as "from the first available record", so if
+//!   entries were purged since the query it skips them *without* an error (seen on Windows 11 build 26300; any
+//!   non-zero purged USN gives 1181). A run reads from 0 on a fresh journal, or when resuming after a run that
+//!   saw an empty one. So whenever a read lands past `cur`, the journal is queried again; if its `first_usn` is
+//!   now past `cur`, the jump is written as a `wrapped` window. USNs are not contiguous (they step by the stored
+//!   record size, and pages are padded), so a jump alone proves nothing. `first_usn` only moves forward, so
+//!   this cannot miss a purge; a purge just after the read can over-report one, never hide one.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -139,9 +146,7 @@ pub fn run<S: Source>(src: &mut S, id: &Identity, opts: &Options, now: &mut dyn 
         match src.read(j.usn_journal_id, cur, &mut buf) {
             Err(ERROR_JOURNAL_ENTRY_DELETED) => {
                 // Wrapped past `cur`: say so, then carry on from wherever the journal now begins.
-                let j2 = match src.query().map_err(|c| (Some(c), src.message(c))).and_then(|b| {
-                    Journal::from_bytes(&b).map_err(|m| (None, m))
-                }) {
+                let j2 = match requery(src) {
                     Ok(j2) => j2,
                     Err((code, message)) => {
                         w.write("read_error", read_error("query", code, &message, Some(cur), None, None))?;
@@ -159,7 +164,11 @@ pub fn run<S: Source>(src: &mut S, id: &Identity, opts: &Options, now: &mut dyn 
                     break;
                 }
                 let after = last_ts.clone().or_else(|| resume.as_ref().map(Resume::bounded_after));
-                let fw = continuity::wrapped_during_read(cur, &j2, after, &filetime_to_rfc3339(now()), ERROR_JOURNAL_ENTRY_DELETED);
+                let detail = format!(
+                    "read at USN {cur} failed with Win32 error {ERROR_JOURNAL_ENTRY_DELETED}; the journal now starts at {}",
+                    j2.first_usn
+                );
+                let fw = continuity::wrapped_during_read(cur, j2.first_usn, &j2, after, &filetime_to_rfc3339(now()), detail);
                 w.write("forgotten_window", fw.to_map())?;
                 cur = j2.first_usn;
             }
@@ -177,6 +186,43 @@ pub fn run<S: Source>(src: &mut S, id: &Identity, opts: &Options, now: &mut dyn 
                         break;
                     }
                 };
+                // Where the read actually landed: the first record's USN, or for an empty read the next USN.
+                let landed = decoded
+                    .records
+                    .first()
+                    .and_then(|r| r.get("usn"))
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(decoded.next_usn);
+                if landed > cur {
+                    match requery(src) {
+                        Ok(j2) if j2.usn_journal_id == j.usn_journal_id && j2.first_usn > cur => {
+                            let after = last_ts.clone().or_else(|| resume.as_ref().map(Resume::bounded_after));
+                            let detail = format!(
+                                "read at USN {cur} succeeded but returned entries from USN {landed}, and the journal now \
+                                 starts at {}: entries from {cur} were purged during this run (no Win32 error was reported)",
+                                j2.first_usn
+                            );
+                            let fw = continuity::wrapped_during_read(cur, landed, &j2, after, &filetime_to_rfc3339(now()), detail);
+                            w.write("forgotten_window", fw.to_map())?;
+                        }
+                        Ok(j2) if j2.usn_journal_id != j.usn_journal_id => {
+                            let message = format!(
+                                "journal id changed from {} to {} during this run",
+                                j.usn_journal_id, j2.usn_journal_id
+                            );
+                            w.write("read_error", read_error("read", None, &message, Some(cur), None, None))?;
+                            failed = true;
+                            break;
+                        }
+                        Ok(_) => {} // the jump is padding: nothing at or after `cur` was purged
+                        Err((code, message)) => {
+                            w.write("read_error", read_error("query", code, &message, Some(cur), None, None))?;
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
                 for r in decoded.records {
                     if let Some(ts) = r.get("timestamp_utc").and_then(Value::as_str) {
                         last_ts = Some(ts.to_string());
@@ -212,6 +258,12 @@ pub fn run<S: Source>(src: &mut S, id: &Identity, opts: &Options, now: &mut dyn 
     };
     let end_journal = src.query().ok().and_then(|b| Journal::from_bytes(&b).ok());
     end(w, now, &started_utc, end_journal.as_ref(), Some(j.usn_journal_id), Some((plan.start_usn, cur)), last_ts, outcome, run_dir, code)
+}
+
+/// Query the journal again mid-run.
+fn requery<S: Source>(src: &mut S) -> Result<Journal, (Option<u32>, String)> {
+    let bytes = src.query().map_err(|c| (Some(c), src.message(c)))?;
+    Journal::from_bytes(&bytes).map_err(|m| (None, m))
 }
 
 #[allow(clippy::too_many_arguments)]

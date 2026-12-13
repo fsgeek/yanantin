@@ -1,11 +1,13 @@
 # USN Journal collector: the file contract
 
-Status: **draft 2, 2026-12-12**, by the Windows seat. Not yet agreed by the steward. This file is the only shared
+Status: **draft 3, 2026-12-12**, by the Windows seat. Not yet agreed by the steward. This file is the only shared
 truth between the Rust collector (this directory) and the Python side of yanantin (the recorder that lands runs into
 arango-objects, and the synthetic twin). Codex writes tests from this file, not from the code. A change here is a
 version bump of `schema`.
 
 Points marked **verify** are from documentation or memory and get checked on the rehearsal volume before the contract is called stable.
+Points marked **verified** were checked there (a 1 GB VHDX, Windows 11 build 26300, 23 runs, 79,927 records); see
+"Observed on the rehearsal volume" at the end.
 
 ## Rules this contract encodes
 
@@ -32,8 +34,8 @@ Points marked **verify** are from documentation or memory and get checked on the
 
 - `<root>` defaults to `C:\yanantin-runs\usn` (WSL: `/mnt/c/yanantin-runs/usn`).
 - `volume_key` = `ntfs-<volume serial number, 16 hex digits, lowercase>`. Drive letters move; the serial is what
-  NTFS stamps on the volume. **verify**: take the 64-bit `VolumeSerialNumber` from `FSCTL_GET_NTFS_VOLUME_DATA`,
-  not the 32-bit one `GetVolumeInformationW` returns.
+  NTFS stamps on the volume: the 64-bit `VolumeSerialNumber` from `FSCTL_GET_NTFS_VOLUME_DATA`, not the 32-bit
+  one `GetVolumeInformationW` returns (**verified**: equals `fsutil fsinfo ntfsinfo`'s "NTFS Volume Serial Number").
 - `run_id` = UTC start time `YYYYMMDDTHHMMSSZ`. Sorting `run_id`s sorts runs.
 
 ## Encoding conventions
@@ -72,11 +74,14 @@ this file, a number). The kinds, in the order a run writes them:
 
 `journal` object: `usn_journal_id`, `first_usn`, `next_usn`, `lowest_valid_usn`, `max_usn`, `maximum_size`,
 `allocation_delta` (decimal strings), `min_supported_major_version`, `max_supported_major_version`, `flags`
-(numbers), `range_track_chunk_size`, `range_track_file_size_threshold` (decimal strings). **verify**: V2 of the
-query output is returned when the output buffer is big enough for it; if only V0 comes back, the V2-only fields
+(numbers), `range_track_chunk_size`, `range_track_file_size_threshold` (decimal strings). V2 of the query output
+is returned when the output buffer is big enough for it (**verified**); if only V0 comes back, the V2-only fields
 are `null`.
 
-### `forgotten_window` (zero or more, before any `usn_record`)
+### `forgotten_window` (zero or more)
+
+Windows found when planning the run come before any `usn_record`. A `wrapped` window found mid-run comes
+immediately before the first `usn_record` read after it.
 
 | field | meaning |
 |---|---|
@@ -95,13 +100,21 @@ When each is written:
   `to_usn` = current `first_usn`.
 - `wrapped`: same journal id, and previous `next_usn` < current `first_usn` (the first record still readable;
   `lowest_valid_usn` is instead the first USN this journal instance ever wrote). `from_usn` = previous
-  `next_usn`, `to_usn` = current `first_usn`; reading starts at `first_usn`. Also written mid-run when a read
-  at USN *u* fails with `ERROR_JOURNAL_ENTRY_DELETED` (1181, **verify**): the journal is queried again,
-  `from_usn` = *u*, `to_usn` = the new `first_usn`, and reading continues from there.
+  `next_usn`, `to_usn` = current `first_usn`; reading starts at `first_usn`. Also written mid-run, two ways:
+  - a read at USN *u* fails with `ERROR_JOURNAL_ENTRY_DELETED` (1181, **verified**: NTFS purges in the
+    background, so this happens during real runs): the journal is queried again, `from_usn` = *u*, `to_usn` =
+    the new `first_usn`, and reading continues from there;
+  - a read at USN *u* succeeds but its first record (or, if it returns none, its next-USN) is past *u*, and the
+    journal, queried again, now has `first_usn` > *u*: `from_usn` = *u*, `to_usn` = where the read landed.
+    This exists because `StartUsn = 0` means "from the first available record": a read at 0 after a purge skips
+    the purged entries with no error (**verified**; a read at any non-zero purged USN gives 1181). A run reads
+    at 0 on a fresh journal or after a run that saw an empty one. A jump alone is not a window: USNs are not
+    contiguous (see the end). `first_usn` only moves forward, so this can over-report a window, never hide one.
 - `resume_beyond_journal`: same journal id, but previous `next_usn` > current `next_usn`. The journal claims
   to be behind a point already read, so continuity can't be proven; reading starts at `first_usn`.
 - `journal_absent`: the query failed with `ERROR_JOURNAL_NOT_ACTIVE` (1179) or
-  `ERROR_JOURNAL_DELETE_IN_PROGRESS` (1178) (**verify**). Followed by a `read_error`; the run ends. The collector
+  `ERROR_JOURNAL_DELETE_IN_PROGRESS` (1178). 1179 is **verified**; 1178 is transient and was not seen
+  (**verify**). Followed by a `read_error`; the run ends. The collector
   does not enable the journal (Windows's `fsutil usn createjournal` does that, by a person's choice); until one
   exists, yanantin's full scan plus incremental index covers the volume.
 
@@ -118,8 +131,10 @@ Common to all versions: `record_length`, `major_version`, `minor_version` (numbe
   V2 also adds `mft_index` and `mft_sequence`.
 - **V4** (`USN_RECORD_V4`, range tracking) adds instead: `remaining_extents` (number), `number_of_extents`,
   `extent_size` (numbers), `extents` (list of `{offset, length}`, decimal strings). V4 has no timestamp, name or
-  attributes. **verify**: V4 records appear only when range tracking is on for the volume, and accompany a V3
-  record rather than replacing it.
+  attributes. **Verified**: V4 records appear only when range tracking is on for the volume
+  (`fsutil usn enablerangetracking`), and accompany a V3 record rather than replacing it: on close, the V4 record
+  (same `reason`, file reference) comes immediately before the V3 record. Extents are aligned to the journal's
+  `range_track_chunk_size`.
 - A major version the collector doesn't know is still written, with only the common header fields that are safe to
   read (`record_length`, `major_version`, `minor_version`) plus `raw_b64`, and `undecoded: true`.
 
@@ -175,3 +190,21 @@ included); `5` could not write the run directory; `6` a read failed part-way (th
 If the volume can't be opened, or its NTFS volume data can't be read, there is no volume identity and so no run
 directory: the collector writes the Win32 error to stderr and exits `4`. Every other failure is recorded in a
 run directory.
+
+## Observed on the rehearsal volume
+
+Facts the collector does not depend on, written down so nobody has to rediscover them. Windows 11 build 26300.
+
+- **USNs are not contiguous, and are not spaced by `record_length`.** The USN steps by the size of the record as
+  NTFS stores it (V2-sized), while the record returned can be V3 (larger). Pages are also padded. Never infer a
+  gap from USN arithmetic; gaps are only what `forgotten_window` says.
+- **NTFS returns V3 records** when asked for versions 2 to 4, plus V4 when range tracking is on. No V2 records
+  were seen.
+- **`first_usn` moves on its own.** Purging is lazy and runs in the background: a journal with `maximum_size` 1 MB
+  held 1.9 MB before anything was purged, and `first_usn` advanced between two queries with no writes between.
+- **`lowest_valid_usn` stayed 0** while `first_usn` was in the millions, confirming that wraps are judged against
+  `first_usn`.
+- **Privilege:** on this build, opening `\\.\X:` with `GENERIC_READ`, querying and reading the journal all
+  worked from an unelevated (medium-integrity, non-administrator) session, on the test VHDX and (query only) on
+  the system volume. This is a fact about one machine and build, not a promise; the collector must still report
+  an access failure as exit `4`.

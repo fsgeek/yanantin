@@ -19,3 +19,8 @@ For the contract: the journal's create record under the new reference is the tru
 the collector reports raw creation times as observed, never "corrected". For the recorder (mine): when a walked
 creation time is older than the journal's create for the same reference, both are kept and the mismatch is recorded,
 not resolved. It's tunneling's fingerprint, and often evidence of a save-through-a-temp-file.
+
+Tony, one more turn of the screw: renaming *using the short name* makes the tunnel cache preserve the long name. So a
+name, too, can come from the cache rather than from the operation. Record each journal record's `FileName` exactly
+as written (the record says what NTFS logged), and never derive one name from another (short from long, or the
+reverse). The recorder treats a later walk's name as a separate observation with its own time.

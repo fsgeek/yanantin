@@ -41,6 +41,15 @@ the wrap records *that* something was forgotten, and when, which is the honest f
    the parsing, gap detection and run files plain Python, so Codex can test them from WSL. Don't widen privilege
    quietly.
 
+6. **No mock fallback, ever** (the Windows seat's proposal, 2026-12-12, from what Indaleko's `ntfs_collector.py`
+   actually did). A failed read is a recorded fact and a nonzero exit. It is never replaced by generated records,
+   and an `FSCTL_ENUM_USN_DATA` MFT snapshot is never presented as journal history. Synthetic records belong only
+   to a separate synthetic twin with its own provider id.
+7. **The collector never changes what it observes.** No `FSCTL_CREATE_USN_JOURNAL`, resize or delete; volumes are
+   opened `GENERIC_READ` only; nothing is written to an observed volume.
+8. **A red-bar test enforces 6 and 7** (`tests/red_bar/`): it fails the build if the collector contains a record
+   generator or those FSCTLs. Approved by the steward 2026-12-12.
+
 Out of scope: the Windows *walker* (full file enumeration), cloud collectors, and any change outside the collector
 and its tests. If you see something worth doing, write it in yanantin `docs/requests/` for the steward.
 

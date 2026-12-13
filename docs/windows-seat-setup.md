@@ -42,9 +42,13 @@ elevated command.
 
 ## Later: a scheduled task (once a collector run works)
 
-The seat writes the exact command. The shape:
+The seat writes the exact command. The shape (corrected 2026-12-12 by the Windows seat; the first version was a
+privilege hole):
+- **Never run code an ordinary account can edit with highest privileges.** My first draft had the task run
+  `uv run python …` from the clone, which your ordinary account can write, so anything running as you could edit
+  that code and run as admin the next night. Instead the task runs a **built `.exe` copied into an admin-only
+  directory** (e.g. `C:\Program Files\yanantin\`). Updating it is a deliberate, elevated copy.
 - Task Scheduler → Create Task: **Run whether user is logged on or not**, **Run with highest privileges**, daily at
-  03:00 (before the 03:30 OneDrive and 04:30 walk on the WSL side).
-- Action: `uv run python <the collector's entry point>` in the clone, writing its run directory under
-  `C:\yanantin-runs\usn\` (WSL sees it as `/mnt/c/yanantin-runs/usn/`, and the landing runs there).
+  03:00 (before the 03:30 OneDrive and 04:30 walk on the WSL side), action: that `.exe`, writing its run directory
+  under `C:\yanantin-runs\usn\` (WSL sees it as `/mnt/c/yanantin-runs/usn/`, and the landing runs there).
 - The run must write a manifest last, so a run cut short by a reboot is visibly incomplete, as in the brief.

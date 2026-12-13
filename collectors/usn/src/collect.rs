@@ -5,8 +5,9 @@
 //! which exercises the same code the real run uses.
 //!
 //! Contract: CONTRACT.md, all of it. In particular:
-//! - A run reads from its planned start up to the journal's `next_usn` as queried at the start, so the run's
-//!   own writes (when the run directory is on the observed volume) can't keep it reading forever.
+//! - A run reads from its planned start up to the journal's `next_usn` as queried at the start, so a run is a
+//!   snapshot of a known range, and what happens while it reads (its own writes included, when the run
+//!   directory is on the observed volume) belongs to the next run.
 //! - A failed read is a `read_error` and an `error` outcome; `ERROR_JOURNAL_ENTRY_DELETED` is a wrap, written
 //!   as a `forgotten_window`, after which reading continues from the journal's new `first_usn`.
 //! - A read at USN 0 is the exception: NTFS treats `StartUsn = 0` as "from the first available record", so if

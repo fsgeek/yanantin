@@ -204,7 +204,10 @@ Facts the collector does not depend on, written down so nobody has to rediscover
   held 1.9 MB before anything was purged, and `first_usn` advanced between two queries with no writes between.
 - **`lowest_valid_usn` stayed 0** while `first_usn` was in the millions, confirming that wraps are judged against
   `first_usn`.
-- **Privilege:** on this build, opening `\\.\X:` with `GENERIC_READ`, querying and reading the journal all
-  worked from an unelevated (medium-integrity, non-administrator) session, on the test VHDX and (query only) on
-  the system volume. This is a fact about one machine and build, not a promise; the collector must still report
-  an access failure as exit `4`.
+- **Privilege:** reading the journal of the system volume needs administrator rights (or
+  `SeManageVolumePrivilege`). From an unelevated session, opening `\\.\C:` with `GENERIC_READ` is denied (5),
+  and `FSCTL_READ_USN_JOURNAL` through a root-directory handle is denied too. Only `FSCTL_QUERY_USN_JOURNAL`
+  works unelevated, through a handle on the root directory (that is how `fsutil usn queryjournal` succeeds).
+  The test VHDX was the exception: its volume allowed an unelevated `GENERIC_READ` open, read, and even journal
+  creation and deletion. So the rehearsal did not exercise the privilege path; an unelevated run on C: ends at
+  `open` with exit `4`.

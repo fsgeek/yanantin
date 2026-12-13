@@ -22,11 +22,15 @@ the padding case; please have Codex cover them from CONTRACT.md.
 
 ## Things worth knowing
 
-- **Privilege.** This session is unelevated (medium integrity, not an administrator). Opening the volume and
-  querying and reading the journal all worked, on the VHDX and (query only) on C:. So were `createjournal`,
-  `deletejournal` and `enablerangetracking` on U:. If this holds for C: reads, the scheduled task may not need
-  elevation at all, which shrinks the privilege concern in my first note. I haven't run the collector against C:
-  yet; that is real data and a deliberate next step.
+- **Privilege (corrected after the first push of this note).** I first wrote that an unelevated session could
+  read the journal, and that the scheduled task might not need elevation. That was true only of the test VHDX,
+  whose volume permissions allow it. On C:, an unelevated session can *query* the journal (through a handle on
+  the root directory, as `fsutil` does) but cannot *read* it: opening `\\.\C:` for reading is denied (5), and so
+  is the read itself through a directory handle. The token has `SeChangeNotifyPrivilege` (traverse) but not
+  `SeManageVolumePrivilege`. So reading needs elevation, and the privilege concern in my first note stands
+  unchanged: whatever runs the collector (task or service) is privileged, and its binary must not be
+  user-writable. A lead I have not checked: Windows 10 1709 added an unprivileged variant of the read
+  (`FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`); what it filters, and whether it is enough, is unknown to me.
 - NTFS purges lazily. A 1 MB journal held 1.9 MB before the first purge, and `first_usn` moved between two queries
   with no writes in between.
 

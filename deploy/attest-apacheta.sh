@@ -23,6 +23,13 @@ done
 python3 deploy/tessera_receipt.py fetch "$LEDGER/batches" || echo "tessera fetch failed (non-fatal)"
 ssh -o BatchMode=yes wam-nuc "mkdir -p backups/attest-apacheta" && rsync -a "$LEDGER/" wam-nuc:backups/attest-apacheta/ \
   || echo "ledger copy to wam-nuc failed (non-fatal)"
+# Out of writers' reach (Tessera's review, point 1): the doors run as Tony's user and could
+# edit both local and wam-nuc copies. Azure's container keeps every blob 30 days and the
+# token here can only create, so tonight's whole attestation directory, age-encrypted to
+# the backup key (only pundit can read it), can't be removed by anyone on this machine.
+tar -C "$LEDGER" -cf - . | age -r "$(cat "$HOME/.yanantin/config/backup-age.pub")" \
+  | python3 deploy/azure_put_blob.py "yanantin/attest-apacheta/$(date -u +%Y%m%dT%H%M%SZ).tar.age" \
+  || echo "azure copy of the attestation failed (non-fatal)"
 echo "$OUT"
 if [ "$RC" -eq 3 ]; then  # a finding (scripts/attest_apacheta.py FINDING); other codes are errors
   NOTE="$HOME/projects/hamutay/docs/requests/$(date -u +%F)-from-yanantin-attestation-finding.md"

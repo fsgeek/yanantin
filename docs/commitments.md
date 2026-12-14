@@ -19,7 +19,6 @@ date is the delay to ask about. One waiting on someone else past its date is the
 | plaintext-snapshots-gone | Delete the plaintext snapshots on wam-nuc after `backup-encrypted-check` passes | 2026-12-09 | the day after it passes | backup-encrypted-check, then steward | `ls backups/arango-objects` shows only `snapshot.tar.age` runs |
 | find-one-change | Change one thing for find (the server's self-description), declare the next window's end and per-session distribution, re-measure | 2026-12-08 | 2027-01-08 | steward | new prereg + result in predictions/ and results/ |
 | graph-mail-calendar | Mail and calendar collectors from the same Graph token (register: email collector, event and activity providers) | 2026-12-09 | 2026-12-23 | steward | raw runs + manifests, Codex tests |
-| attest-out-of-reach | Nightly copy of the attestation ledger and batches into Azure with unlocked immutability (Tessera's point 1: the doors run as Tony's user and can reach wam-nuc) | 2026-12-11 | 2026-12-16 | steward | blobs under yanantin/attest/ in Azure; write-only token |
 | attest-jcs | Move document hashing to RFC 8785 with a scheme version per batch (Tessera's point 2) | 2026-12-11 | 2026-12-18 | steward | docs/attestation-verify.md updated; new batches carry the scheme |
 | windows-usn-seat | Start the Windows seat that builds the NTFS USN Journal collector (docs/windows-seat-setup.md, four steps) | 2026-12-09 | none: when Tony has time | tony | a Windows Claude session working from docs/handoff-windows-usn-collector.md; its first note in docs/requests/ |
 | linux-identity | Linux walker keys Objects by path (uuid5 source:uri), so a replace-rename merges two files' identities (Tony, 2026-12-12). Decide: (device, inode, generation where available) as identity, path as attribute, with a migration that keeps existing keys findable | 2026-12-12 | 2027-01-15 | steward | a design note and decision; tests by Codex |
@@ -30,6 +29,7 @@ date is the delay to ask about. One waiting on someone else past its date is the
 
 | id | commitment | closed | evidence |
 |----|------------|--------|----------|
+| attest-out-of-reach | Attestation ledger copied out of writers' reach | 2026-12-14, two days early | nightly age-encrypted tar to Azure (30-day retention, create-only token); first copy read back and decrypted on pundit: 11,587 rows, 5 batches |
 | rotate-apacheta-root | Apacheta root password rotated (exposed 2026-11-03) | 2026-12-11, after hamut'ay closed 8529 | new authenticates, old refused; notices to khipumaq and qhaway; hamut'ay told; old-value backups deleted |
 | tessera-receipt-first | Tessera receipt for the first Apacheta batch | 2026-12-10, on its date | batches/20261209T183405Z/tessera/receipt.json, COMPLETE, sha256 matches; a record sent to levadura to verify independently |
 | onedrive-landing | OneDrive in the index | 2026-12-09, a week early | 261,555 Objects, 523,109 edges; find shows OneDrive-wamason with coverage; landing runs nightly after collection |

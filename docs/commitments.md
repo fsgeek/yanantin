@@ -15,8 +15,8 @@ date is the delay to ask about. One waiting on someone else past its date is the
 
 | id | commitment | made | due | waiting on | evidence when done |
 |----|------------|------|-----|------------|--------------------|
-| backup-encrypted-check | First encrypted wam-nuc backup restores cleanly on pundit | 2026-12-09 | 2026-12-13 | time (Sun 15:00Z restore check) | pundit journal: `source: wam-nuc`, 0 mismatches, snapshot ≥ 20261210 |
-| plaintext-snapshots-gone | Delete the plaintext snapshots on wam-nuc after `backup-encrypted-check` passes | 2026-12-09 | 2026-12-14 | backup-encrypted-check, then steward | `ls backups/arango-objects` shows only `snapshot.tar.age` runs |
+| backup-encrypted-check | First encrypted wam-nuc backup restores cleanly on pundit. 12-13 FAILED at manifest: pundit ran the 11-20 copy of the restore script (my change was never deployed). Redeployed 12-14, rerun started | 2026-12-09 | 2026-12-14 | time (rerun in progress) | pundit journal: `source: wam-nuc`, 0 mismatches, snapshot ≥ 20261210 |
+| plaintext-snapshots-gone | Delete the plaintext snapshots on wam-nuc after `backup-encrypted-check` passes | 2026-12-09 | the day after it passes | backup-encrypted-check, then steward | `ls backups/arango-objects` shows only `snapshot.tar.age` runs |
 | find-one-change | Change one thing for find (the server's self-description), declare the next window's end and per-session distribution, re-measure | 2026-12-08 | 2027-01-08 | steward | new prereg + result in predictions/ and results/ |
 | graph-mail-calendar | Mail and calendar collectors from the same Graph token (register: email collector, event and activity providers) | 2026-12-09 | 2026-12-23 | steward | raw runs + manifests, Codex tests |
 | attest-out-of-reach | Nightly copy of the attestation ledger and batches into Azure with unlocked immutability (Tessera's point 1: the doors run as Tony's user and can reach wam-nuc) | 2026-12-11 | 2026-12-16 | steward | blobs under yanantin/attest/ in Azure; write-only token |

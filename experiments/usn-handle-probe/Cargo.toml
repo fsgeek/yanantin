@@ -1,0 +1,11 @@
+[package]
+name = "usn-handle-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Standalone on purpose: the collector's crate, dependencies and red-bar test stay untouched.
+[workspace]
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Ioctl", "Win32_System_IO", "Win32_System_Threading", "Win32_Security"] }

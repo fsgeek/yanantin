@@ -139,3 +139,31 @@ def test_internal_node_cannot_be_presented_as_a_document(leaves, representation)
     assert verify(leaves[0], proof, root) is True
     assert verify(candidate, proof[1:], root) is False
 
+
+
+@pytest.mark.parametrize(
+    ("doc", "canonical"),
+    [
+        ({"n": 1.0, "_rev": "storage"}, '{"n":1}'),
+        ({"n": 1}, '{"n":1}'),
+        ({"n": -0.0}, '{"n":0}'),
+        # U+10000 starts with UTF-16 unit D800, which sorts before E000.
+        ({"nested": [{"\ue000": 1, "\U00010000": 2}]}, '{"nested":[{"\U00010000":2,"\ue000":1}]}'),
+    ],
+    ids=["integral-float", "integer", "negative-zero", "utf16-property-order"],
+)
+def test_jcs_hashes_exact_canonical_utf8(doc, canonical):
+    assert document_hash(doc, scheme="jcs-rfc8785") == sha256(canonical.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("n", [2**53 + 1, -(2**53 + 1)])
+def test_jcs_refuses_integers_that_would_round(n):
+    with pytest.raises(ValueError):
+        document_hash({"values": [n]}, scheme="jcs-rfc8785")
+    legacy_bytes = f'{{"values":[{n}]}}'.encode("ascii")
+    assert document_hash({"values": [n]}, scheme="python-json-v1") == sha256(legacy_bytes).hexdigest()
+
+
+def test_document_hash_rejects_unknown_scheme():
+    with pytest.raises(ValueError):
+        document_hash({}, scheme="unknown")

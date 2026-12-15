@@ -17,7 +17,6 @@ date is the delay to ask about. One waiting on someone else past its date is the
 |----|------------|------|-----|------------|--------------------|
 | find-one-change | Change one thing for find (the server's self-description), declare the next window's end and per-session distribution, re-measure | 2026-12-08 | 2027-01-08 | steward | new prereg + result in predictions/ and results/ |
 | graph-mail-calendar | Mail and calendar collectors from the same Graph token (register: email collector, event and activity providers) | 2026-12-09 | 2026-12-23 | steward | raw runs + manifests, Codex tests |
-| attest-jcs | Move document hashing to RFC 8785 with a scheme version per batch (Tessera's point 2) | 2026-12-11 | 2026-12-18 | steward | docs/attestation-verify.md updated; new batches carry the scheme |
 | windows-usn-seat | Start the Windows seat that builds the NTFS USN Journal collector (docs/windows-seat-setup.md, four steps) | 2026-12-09 | none: when Tony has time | tony | a Windows Claude session working from docs/handoff-windows-usn-collector.md; its first note in docs/requests/ |
 | linux-identity | Linux walker keys Objects by path (uuid5 source:uri), so a replace-rename merges two files' identities (Tony, 2026-12-12). Decide: (device, inode, generation where available) as identity, path as attribute, with a migration that keeps existing keys findable | 2026-12-12 | 2027-01-15 | steward | a design note and decision; tests by Codex |
 | usn-recorder | Recorder for the USN collector's sealed zstd segments (contract draft 5): identity by (volume, file reference + sequence); names exactly as logged; records under the output root tagged self_generated; tunneling mismatches kept | 2026-12-15 | 2 weeks after draft 5 | windows seat (draft 5), then steward | landing into yanantin with Codex tests from the contract |
@@ -29,6 +28,7 @@ date is the delay to ask about. One waiting on someone else past its date is the
 
 | id | commitment | closed | evidence |
 |----|------------|--------|----------|
+| attest-jcs | Attestation hashing in RFC 8785 (Tessera's point 2) | 2026-12-15, three days early | new batches jcs-rfc8785, scheme named in the receipted manifest and bound into each leaf; the five python-json batches stay valid; 11,591 records still verify; Codex 122 tests, its relabelling attack now reported as tampering |
 | backup-encrypted-check | First encrypted wam-nuc backup restores on pundit | 2026-12-15, after a failed first attempt (undeployed script) | snapshot 20261214T131512Z: 77,506,686 documents, 0 mismatches |
 | plaintext-snapshots-gone | Plaintext snapshots deleted from wam-nuc | 2026-12-15 | only ciphertext runs remain (12-09 to 12-14) |
 | attest-out-of-reach | Attestation ledger copied out of writers' reach | 2026-12-14, two days early | nightly age-encrypted tar to Azure (30-day retention, create-only token); first copy read back and decrypted on pundit: 11,587 rows, 5 batches |

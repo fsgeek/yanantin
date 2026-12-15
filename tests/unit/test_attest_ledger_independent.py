@@ -14,7 +14,7 @@ from yanantin.attest.ledger import (
     load,
     owners,
 )
-from yanantin.attest.merkle import document_hash, inclusion_proof, merkle_root, verify
+from yanantin.attest.merkle import JCS, PYTHON_JSON, document_hash, inclusion_proof, merkle_root, verify
 
 
 def test_sweep_reports_rewrite_and_deletion_by_collection_and_key(tmp_path):
@@ -73,15 +73,18 @@ def test_load_rejects_a_ref_anchored_twice_in_receipted_batches(tmp_path, revers
         load(ledger, roots)
 
 
-def _entry_leaf(collection, key, content_hash, owner):
+def _entry_leaf(collection, key, content_hash, owner, scheme=None):
+    fields = [collection, key, content_hash, owner]
+    if scheme not in (None, PYTHON_JSON):
+        fields.append(scheme)
     canonical = json.dumps(
-        [collection, key, content_hash, owner], ensure_ascii=False, separators=(",", ":")
+        fields, ensure_ascii=False, separators=(",", ":")
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _verifies(row, root):
-    leaf = _entry_leaf(row["collection"], row["key"], row["hash"], row["owner"])
+def _verifies(row, root, scheme=None):
+    leaf = _entry_leaf(row["collection"], row["key"], row["hash"], row["owner"], scheme)
     return verify(leaf, row["proof"], root)
 
 
@@ -93,7 +96,8 @@ def _write_rows(ledger, rows):
     ledger.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
 
-def test_append_preserves_previous_lines_and_writes_checkable_records(tmp_path):
+@pytest.mark.parametrize("scheme", [None, PYTHON_JSON, JCS], ids=["default", "legacy", "jcs"])
+def test_append_preserves_previous_lines_and_writes_checkable_records(tmp_path, scheme):
     ledger = tmp_path / "ledger.jsonl"
     old_ref = ("sessions", "old")
     old = {old_ref: document_hash({"history": "old"})}
@@ -113,15 +117,15 @@ def test_append_preserves_previous_lines_and_writes_checkable_records(tmp_path):
     hashes = [hashlib.sha256(doc.encode("utf-8")).hexdigest() for doc in canonical_documents]
     owner_map = {refs[0]: 'Zoë,"door"', refs[1]: None}
     leaves = [
-        _entry_leaf(*ref, digest, owner_map.get(ref))
+        _entry_leaf(*ref, digest, owner_map.get(ref), scheme)
         for ref, digest in zip(refs, hashes, strict=True)
     ]
     new = dict(reversed(list(zip(refs, map(document_hash, documents), strict=True))))
 
-    predicted = batch_root(new, owner_map)
+    predicted = batch_root(new, owner_map, scheme=scheme)
     assert ledger.read_bytes() == previous_bytes
     assert predicted == merkle_root(leaves)
-    root = append_batch(ledger, "second", new, owner_map)
+    root = append_batch(ledger, "second", new, owner_map, scheme=scheme)
 
     assert ledger.read_bytes().startswith(previous_bytes)
     first, *rows = _read_rows(ledger)
@@ -133,7 +137,7 @@ def test_append_preserves_previous_lines_and_writes_checkable_records(tmp_path):
     for position, (row, ref, digest, leaf) in enumerate(zip(rows, refs, hashes, leaves, strict=True)):
         collection, key = ref
         owner = owner_map.get(ref)
-        assert entry_hash(collection, key, digest, owner) == leaf
+        assert entry_hash(collection, key, digest, owner, scheme=scheme) == leaf
         expected_proof = inclusion_proof(leaves, position)
         assert row == {
             "collection": collection,
@@ -143,8 +147,12 @@ def test_append_preserves_previous_lines_and_writes_checkable_records(tmp_path):
             "batch": "second",
             "proof": json.loads(json.dumps(expected_proof)),
         }
-        assert _verifies(row, root)
-    assert load(ledger, {"first": old_root, "second": root}) == old | new
+        assert _verifies(row, root, scheme)
+    roots = {"first": old_root, "second": root}
+    schemes = {"second": scheme} if scheme else {}
+    assert load(ledger, roots, schemes) == old | new
+    with pytest.raises(LedgerTampered):
+        load(ledger, roots, {} if scheme == JCS else {"second": JCS})
     assert owners(ledger) == {old_ref: None, **dict.fromkeys(refs), **owner_map}
 
 

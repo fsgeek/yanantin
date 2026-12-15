@@ -16,10 +16,26 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def document_hash(doc: dict) -> str:
-    """sha256 of the document's canonical JSON. `_rev` is ArangoDB's write counter, not content."""
+PYTHON_JSON = "python-json-v1"  # batches before 2026-12-15
+JCS = "jcs-rfc8785"  # RFC 8785 JSON Canonicalization Scheme, from 2026-12-15 (Tessera's review, point 2)
+SCHEMES = (PYTHON_JSON, JCS)
+
+
+def document_hash(doc: dict, scheme: str = PYTHON_JSON) -> str:
+    """sha256 of the document's canonical JSON, `_rev` removed (ArangoDB's write counter, not content).
+
+    python-json-v1: json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False), UTF-8.
+    jcs-rfc8785: RFC 8785 (any conforming implementation reproduces it; numbers in ES6 form, so 1.0
+    and 1 hash alike, and integers beyond 2**53 are refused rather than rounded). An unknown scheme
+    raises ValueError; a document RFC 8785 can't canonicalize raises, never falls back.
+    """
     body = {k: v for k, v in doc.items() if k != "_rev"}
-    return sha256_hex(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
+    if scheme == PYTHON_JSON:
+        return sha256_hex(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
+    if scheme == JCS:
+        import rfc8785
+        return sha256_hex(rfc8785.dumps(body))
+    raise ValueError(f"unknown hash scheme {scheme!r}; known: {SCHEMES}")
 
 
 def _leaf(h: str) -> bytes:

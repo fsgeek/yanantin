@@ -8,7 +8,7 @@ from copy import deepcopy
 import pytest
 
 from yanantin.attest.ledger import entry_hash
-from yanantin.attest.merkle import document_hash, merkle_root
+from yanantin.attest.merkle import JCS, PYTHON_JSON, SCHEMES, document_hash, merkle_root
 from yanantin.attest.sweep import anchor, sweep
 
 DAY_1 = "2026-12-01"
@@ -19,15 +19,15 @@ MANIFEST = "MANIFEST.sha256"
 
 
 def _record(text, author):
-    return document_hash({"text": text}), author
+    return {scheme: document_hash({"text": text}, scheme) for scheme in SCHEMES}, author
 
 
-def _manifest_text(root, count):
-    return f"{root}  merkle-root\n{count}  documents\n"
+def _manifest_text(root, count, scheme=JCS):
+    return f"{root}  merkle-root\n{count}  documents\n{scheme}  hash-scheme\n"
 
 
-def _anchor_docs(ledger_dir, docs, day):
-    report, pending = sweep(docs, ledger_dir, day)
+def _anchor_docs(ledger_dir, docs, day, scheme=JCS):
+    report, pending = sweep(docs, ledger_dir, day, scheme=scheme)
     assert not report.tampered
     assert pending is not None
     return anchor(ledger_dir, pending)
@@ -82,7 +82,7 @@ def test_successive_sweeps_keep_the_first_hash(tmp_path):
     assert report.missing[0]["owner"] == "Bo"
     assert report.new == 1
     assert pending is not None
-    assert pending.new == {added: current[added][0]}
+    assert pending.new == {added: current[added][0][JCS]}
     anchor(tmp_path, pending)
 
     report, pending = sweep(current, tmp_path, DAY_3)
@@ -217,7 +217,7 @@ def test_edited_ledger_rows_block_the_next_anchor(tmp_path, attack):
     assert (first["collection"], first["key"]) == target
 
     if attack == "replace-hash":
-        first["hash"] = docs[target][0]
+        first["hash"] = docs[target][0][JCS]
         lines[0] = json.dumps(first)
     elif attack == "replace-key":
         first["key"] = "unanchored"
@@ -236,7 +236,7 @@ def test_edited_ledger_rows_block_the_next_anchor(tmp_path, attack):
     elif attack == "remove-row":
         del lines[0]
     elif attack == "add-row":
-        added = {**first, "key": "unanchored", "hash": docs[("records", "unanchored")][0]}
+        added = {**first, "key": "unanchored", "hash": docs[("records", "unanchored")][0][JCS]}
         lines.insert(1, json.dumps(added))
     elif attack == "duplicate-row":
         lines.append(lines[0])
@@ -244,7 +244,7 @@ def test_edited_ledger_rows_block_the_next_anchor(tmp_path, attack):
         lines[0], lines[1] = lines[1], lines[0]
     elif attack == "duplicate-field":
         # Last-value-wins JSON readers would silently accept the original row.
-        lines[0] = '{"hash": "' + docs[target][0] + '", ' + lines[0][1:]
+        lines[0] = '{"hash": "' + docs[target][0][JCS] + '", ' + lines[0][1:]
     elif attack == "move-to-another-batch":
         first["batch"] = DAY_2
         lines[0] = json.dumps(first)
@@ -270,7 +270,7 @@ def test_anchor_writes_exact_manifest_and_sweep_ignores_stray_root(tmp_path):
         ("records", "b"): _record("second", None),
     }
     batch_dir = _anchor_docs(tmp_path, docs, DAY_1)
-    root = merkle_root([entry_hash(*ref, *docs[ref]) for ref in sorted(docs)])
+    root = merkle_root([entry_hash(*ref, docs[ref][0][JCS], docs[ref][1], scheme=JCS) for ref in sorted(docs)])
     assert (batch_dir / MANIFEST).read_bytes() == _manifest_text(root, 2).encode("ascii")
     stray_root = batch_dir / "ROOT"
     assert not stray_root.exists()
@@ -292,7 +292,7 @@ def test_damaged_manifest_blocks_the_next_anchor(tmp_path, attack):
     batch_dir = _anchor_docs(tmp_path, docs, DAY_1)
     docs[("records", "unanchored")] = _record("fresh", "Bo")
     manifest = batch_dir / MANIFEST
-    root = merkle_root([entry_hash(*ref, *docs[ref])])
+    root = merkle_root([entry_hash(*ref, docs[ref][0][JCS], docs[ref][1], scheme=JCS)])
     assert manifest.read_text() == _manifest_text(root, 1)
 
     if attack in {"remove", "remove-with-stray-root"}:
@@ -310,6 +310,9 @@ def test_damaged_manifest_blocks_the_next_anchor(tmp_path, attack):
 @pytest.mark.parametrize(
     "malformed",
     [
+        "{root}  merkle-root\n1  documents\nunknown  hash-scheme\n",
+        "{root}  merkle-root\n1  documents\njcs-rfc8785  hash-scheme\njcs-rfc8785  hash-scheme\n",
+        "{root}  merkle-root\n1  documents\njcs-rfc8785  hash-scheme\npython-json-v1  hash-scheme\n",
         "{root}  merkle-root\n",
         "{root}  merkle-root\n1  documents\n\n",
         "{root}  merkle-root\n1  documents\n2  documents\n",
@@ -328,18 +331,19 @@ def test_damaged_manifest_blocks_the_next_anchor(tmp_path, attack):
         "g{root_tail}  merkle-root\n1  documents\n",
     ],
     ids=[
+        "unknown-scheme", "duplicate-scheme", "conflicting-schemes",
         "missing-count", "extra-blank-line", "duplicate-count", "duplicate-root",
         "reversed", "one-space", "tab", "three-spaces", "trailing-space", "wrong-label",
         "signed-count", "underscored-count", "non-ascii-count", "negative-count",
         "fractional-count", "non-hex-root",
     ],
 )
-def test_manifest_must_match_the_two_line_format(tmp_path, malformed):
+def test_malformed_manifest_blocks_the_next_anchor(tmp_path, malformed):
     ref = ("records", "a")
     docs = {ref: _record("first", "Ada")}
     batch_dir = _anchor_docs(tmp_path, docs, DAY_1)
     manifest = batch_dir / MANIFEST
-    root = merkle_root([entry_hash(*ref, *docs[ref])])
+    root = merkle_root([entry_hash(*ref, docs[ref][0][JCS], docs[ref][1], scheme=JCS)])
     assert manifest.read_text() == _manifest_text(root, 1)
     manifest.write_text(
         malformed.format(root=root, wrong_root="0" * 64, root_tail=root[1:]),
@@ -369,7 +373,7 @@ def test_manifest_with_non_string_owner_blocks_the_next_anchor(tmp_path):
     row["owner"] = ["Ada"]
     ledger.write_text(json.dumps(row) + "\n")
     # The commitment matches the malformed row, so schema validation must catch it.
-    entry = json.dumps([*ref, row["hash"], row["owner"]], separators=(",", ":"))
+    entry = json.dumps([*ref, row["hash"], row["owner"], JCS], separators=(",", ":"))
     root = merkle_root([hashlib.sha256(entry.encode("utf-8")).hexdigest()])
     (batch_dir / MANIFEST).write_text(_manifest_text(root, 1))
     docs[("records", "unanchored")] = _record("fresh", "Bo")
@@ -402,17 +406,17 @@ def test_replacing_rows_and_stray_root_cannot_hide_a_rewrite_from_the_manifest(t
     docs = {ref: _record("original", "Ada")}
     batch_dir = _anchor_docs(tmp_path, docs, DAY_1)
     manifest = batch_dir / MANIFEST
-    original_root = merkle_root([entry_hash(*ref, *docs[ref])])
+    original_root = merkle_root([entry_hash(*ref, docs[ref][0][JCS], docs[ref][1], scheme=JCS)])
     original_manifest = manifest.read_bytes()
 
     docs[ref] = _record("rewritten", "Ada")
     ledger = tmp_path / "ledger.jsonl"
     row = json.loads(ledger.read_text())
-    row["hash"] = docs[ref][0]
+    row["hash"] = docs[ref][0][JCS]
     # For a one-document batch, the inclusion proof remains empty.
     assert row["proof"] == []
     ledger.write_text(json.dumps(row) + "\n")
-    forged_root = merkle_root([entry_hash(*ref, row["hash"], row["owner"])])
+    forged_root = merkle_root([entry_hash(*ref, row["hash"], row["owner"], scheme=JCS)])
     root_file = batch_dir / "ROOT"
     assert forged_root != original_root
     root_file.write_text(forged_root + "\n")
@@ -455,3 +459,112 @@ def test_manifest_without_rows_is_detected_even_with_an_earlier_batch(tmp_path):
     ledger.write_bytes(earlier_rows)
 
     _assert_tamper_blocks_anchor(docs, tmp_path, DAY_3)
+
+
+@pytest.mark.parametrize("next_scheme", [PYTHON_JSON, JCS])
+def test_mixed_batches_compare_each_document_under_its_anchor_scheme(tmp_path, next_scheme):
+    old, new = ("records", "legacy"), ("records", "modern")
+    docs = {old: _record(1, "Ada")}
+    legacy = _anchor_docs(tmp_path, docs, DAY_1, PYTHON_JSON) / MANIFEST
+    root = merkle_root([entry_hash(*old, docs[old][0][PYTHON_JSON], "Ada")])
+    # Recreate the manifest bytes written before scheme lines existed.
+    legacy.write_text(f"{root}  merkle-root\n1  documents\n")
+
+    docs[new] = _record(1.0, "Bo")
+    modern = _anchor_docs(tmp_path, docs, DAY_2, JCS) / MANIFEST
+    root = merkle_root([entry_hash(*new, docs[new][0][JCS], "Bo", scheme=JCS)])
+    assert modern.read_text() == _manifest_text(root, 1)
+
+    def changed_refs():
+        report, pending = sweep(docs, tmp_path, DAY_3, scheme=next_scheme)
+        assert not report.tampered
+        assert not report.missing
+        assert report.anchored_before == 2
+        assert pending is None
+        return _refs(report.changed)
+
+    assert changed_refs() == set()
+    docs[old] = _record(1.0, "Ada")  # Trying both hashes would hide this legacy rewrite.
+    docs[new] = _record(1, "Bo")
+    assert changed_refs() == {old}
+    docs[new] = _record(2, "Bo")
+    assert changed_refs() == {old, new}
+
+
+@pytest.mark.parametrize(
+    ("original_scheme", "replacement", "original_value", "current_value", "changed_before"),
+    [(PYTHON_JSON, JCS, 1, 1.0, True), (JCS, PYTHON_JSON, 1.0, 1.0, False)],
+    ids=["hidden-legacy-rewrite", "false-alarm-on-unchanged-jcs-document"],
+)
+def test_relabelling_scheme_reports_tampering(
+    tmp_path, original_scheme, replacement, original_value, current_value, changed_before
+):
+    ref = ("records", "a")
+    docs = {ref: _record(original_value, "Ada")}
+    manifest = _anchor_docs(tmp_path, docs, DAY_1, original_scheme) / MANIFEST
+    root = merkle_root([entry_hash(*ref, docs[ref][0][original_scheme], "Ada", scheme=original_scheme)])
+    original = _manifest_text(root, 1, original_scheme).encode()
+    manifest.write_bytes(original)
+    docs[ref] = _record(current_value, "Ada")
+    report, _ = sweep(docs, tmp_path, DAY_2)
+    assert not report.tampered
+    assert _refs(report.changed) == ({ref} if changed_before else set())
+
+    label = f"{original_scheme}  hash-scheme\n".encode()
+    assert original.endswith(label)
+    manifest.write_bytes(original.removesuffix(label) + f"{replacement}  hash-scheme\n".encode())
+    docs[("records", "new")] = _record("fresh", None)
+    _assert_tamper_blocks_anchor(docs, tmp_path, DAY_2)
+
+
+@pytest.mark.parametrize("label", [PYTHON_JSON, JCS])
+def test_adding_scheme_line_to_two_line_legacy_manifest(tmp_path, label):
+    docs = {("records", "legacy"): _record(1, "Ada")}
+    manifest = _anchor_docs(tmp_path, docs, DAY_1, PYTHON_JSON) / MANIFEST
+    legacy = manifest.read_bytes().removesuffix(b"python-json-v1  hash-scheme\n")
+    assert len(legacy.splitlines()) == 2
+    manifest.write_bytes(legacy)
+    docs[("records", "new")] = _record("fresh", None)
+    report, pending = sweep(docs, tmp_path, DAY_2)
+    assert not report.tampered and pending is not None
+
+    manifest.write_bytes(legacy + f"{label}  hash-scheme\n".encode())
+    if label == JCS:
+        _assert_tamper_blocks_anchor(docs, tmp_path, DAY_2)
+    else:
+        assert sweep(docs, tmp_path, DAY_2) == (report, pending)
+
+
+def test_two_line_manifest_cannot_validate_jcs_batch(tmp_path):
+    docs = {("records", "modern"): _record(1, "Ada")}
+    manifest = _anchor_docs(tmp_path, docs, DAY_1, JCS) / MANIFEST
+    original = manifest.read_bytes()
+    label = b"jcs-rfc8785  hash-scheme\n"
+    assert original.endswith(label)
+    manifest.write_bytes(original.removesuffix(label))
+    docs[("records", "new")] = _record("fresh", None)
+    _assert_tamper_blocks_anchor(docs, tmp_path, DAY_2)
+
+
+@pytest.mark.parametrize(("original", "alternate"), [(PYTHON_JSON, JCS), (JCS, PYTHON_JSON)])
+def test_consistent_alternate_rows_require_their_own_root(tmp_path, original, alternate):
+    docs = {("records", "a"): _record(1.0, "Ada"), ("records", "b"): _record(2.0, None)}
+    left, right = tmp_path / "original", tmp_path / "alternate"
+    manifest = _anchor_docs(left, docs, DAY_1, original) / MANIFEST
+    other_manifest = _anchor_docs(right, docs, DAY_1, alternate) / MANIFEST
+    root_line, _, _ = manifest.read_bytes().partition(b"\n")
+    other_root, _, other_metadata = other_manifest.read_bytes().partition(b"\n")
+    assert root_line != other_root
+    docs[("records", "new")] = _record("fresh", None)
+    report, pending = sweep(docs, right, DAY_2)
+    assert not report.tampered and not report.changed and pending is not None
+    other_manifest.write_bytes(root_line + b"\n" + other_metadata)
+    _assert_tamper_blocks_anchor(docs, right, DAY_2)
+
+
+@pytest.mark.parametrize("has_documents", [False, True])
+def test_sweep_rejects_unknown_scheme(tmp_path, has_documents):
+    docs = {("records", "a"): _record(1, "Ada")} if has_documents else {}
+    with pytest.raises(ValueError):
+        sweep(docs, tmp_path, DAY_1, scheme="unknown")
+    assert _snapshot(tmp_path) == {}

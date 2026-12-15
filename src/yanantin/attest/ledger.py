@@ -34,7 +34,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from yanantin.attest.merkle import inclusion_proof, merkle_root, sha256_hex
+from yanantin.attest.merkle import PYTHON_JSON, inclusion_proof, merkle_root, sha256_hex
 
 Ref = tuple[str, str]  # (collection, _key)
 
@@ -80,11 +80,18 @@ class Findings:
     new: dict[Ref, str]
 
 
-def entry_hash(collection: str, key: str, document_hash: str, owner: str | None = None) -> str:
+def entry_hash(collection: str, key: str, document_hash: str, owner: str | None = None,
+               scheme: str | None = None) -> str:
     """The Merkle leaf for one ledger line: sha256 of the canonical JSON list
-    [collection, key, document_hash, owner] (separators "," and ":", UTF-8; owner may be null)."""
-    return sha256_hex(json.dumps([collection, key, document_hash, owner], separators=(",", ":"),
-                                 ensure_ascii=False).encode())
+    [collection, key, document_hash, owner] (separators "," and ":", UTF-8; owner may be null).
+    For a batch hashed under any scheme but python-json-v1 (merkle.SCHEMES), the list is
+    [collection, key, document_hash, owner, scheme]: the scheme is bound into every leaf, so a
+    manifest whose scheme line is relabelled no longer rebuilds its root (Codex, 2026-12-15).
+    python-json-v1 batches keep the four-element leaf, so their existing proofs stay valid."""
+    fields = [collection, key, document_hash, owner]
+    if scheme is not None and scheme != PYTHON_JSON:
+        fields.append(scheme)
+    return sha256_hex(json.dumps(fields, separators=(",", ":"), ensure_ascii=False).encode())
 
 
 def compare(current: dict[Ref, str], anchored: dict[Ref, str]) -> Findings:
@@ -96,9 +103,11 @@ def compare(current: dict[Ref, str], anchored: dict[Ref, str]) -> Findings:
     )
 
 
-def load(path: Path, roots: dict[str, str]) -> dict[Ref, str]:
+def load(path: Path, roots: dict[str, str], schemes: dict[str, str] | None = None) -> dict[Ref, str]:
     """(collection, key) -> anchored hash, after checking the whole ledger against `roots`
-    (batch -> root, taken from the batches' Tessera receipts). Raises LedgerTampered."""
+    (batch -> root, taken from the batches' Tessera receipts) and `schemes` (batch -> hash scheme,
+    from the same manifests; a batch not named is python-json-v1). Raises LedgerTampered."""
+    schemes = schemes or {}
     batches: dict[str, list[dict]] = {}
     if path.exists():
         try:
@@ -121,7 +130,7 @@ def load(path: Path, roots: dict[str, str]) -> dict[Ref, str]:
         refs = [(e["collection"], e["key"]) for e in rows]
         if refs != sorted(refs):
             problems.append(f"batch {b}: rows are not in (collection, key) order")
-        leaves = [entry_hash(e["collection"], e["key"], e["hash"], e["owner"]) for e in rows]
+        leaves = [entry_hash(e["collection"], e["key"], e["hash"], e["owner"], schemes.get(b)) for e in rows]
         if b in roots and merkle_root(leaves) != roots[b]:
             problems.append(f"batch {b}: rows do not rebuild the receipted root")
         for i, e in enumerate(rows):
@@ -136,10 +145,11 @@ def load(path: Path, roots: dict[str, str]) -> dict[Ref, str]:
     return anchored
 
 
-def batch_root(new: dict[Ref, str], owners: dict[Ref, str | None] | None = None) -> str:
+def batch_root(new: dict[Ref, str], owners: dict[Ref, str | None] | None = None,
+               scheme: str | None = None) -> str:
     """The root append_batch would write for these documents."""
     owners = owners or {}
-    return merkle_root([entry_hash(c, k, new[(c, k)], owners.get((c, k))) for c, k in sorted(new)])
+    return merkle_root([entry_hash(c, k, new[(c, k)], owners.get((c, k)), scheme) for c, k in sorted(new)])
 
 
 def owners(path: Path) -> dict[Ref, str | None]:
@@ -154,13 +164,13 @@ def owners(path: Path) -> dict[Ref, str | None]:
 
 
 def append_batch(path: Path, batch: str, new: dict[Ref, str],
-                 owners: dict[Ref, str | None] | None = None) -> str:
+                 owners: dict[Ref, str | None] | None = None, scheme: str | None = None) -> str:
     """Append one batch of new documents, in (collection, key) order; return its root."""
     if not new:
         raise ValueError("an empty batch has no root")
     owners = owners or {}
     refs = sorted(new)
-    leaves = [entry_hash(c, k, new[(c, k)], owners.get((c, k))) for c, k in refs]
+    leaves = [entry_hash(c, k, new[(c, k)], owners.get((c, k)), scheme) for c, k in refs]
     root = merkle_root(leaves)
     with path.open("a") as f:
         for i, (collection, key) in enumerate(refs):

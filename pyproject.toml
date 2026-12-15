@@ -17,6 +17,7 @@ dependencies = [
     "docker>=7.1.0",
     "pyyaml>=6.0",
     "opentimestamps-client>=0.7.2",
+    "rfc8785>=0.1.4",
 ]
 
 [project.optional-dependencies]

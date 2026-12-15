@@ -19,7 +19,7 @@ from pathlib import Path
 
 from arango import ArangoClient
 
-from yanantin.attest.merkle import document_hash
+from yanantin.attest.merkle import SCHEMES, document_hash
 from yanantin.attest.sweep import anchor, sweep
 
 CREDS = Path.home() / ".yanantin/config/secrets/apacheta-attest-ro"
@@ -37,7 +37,7 @@ def read_documents():
             continue
         for d in db.aql.execute("FOR d IN @@c RETURN d", bind_vars={"@c": c["name"]}, stream=True, ttl=600):
             author = (d.get("provenance") or {}).get("author_instance_id") if isinstance(d.get("provenance"), dict) else None
-            docs[(c["name"], d["_key"])] = (document_hash(d), author)
+            docs[(c["name"], d["_key"])] = ({s: document_hash(d, s) for s in SCHEMES}, author)
     return docs
 
 

@@ -10,6 +10,16 @@ set -euo pipefail
 CONTAINER="${CONTAINER:-arango-objects}"
 PORT="${HOST_PORT:-8532}"
 WAIT="${WAIT_SECONDS:-600}"
+DOCKER_WAIT="${DOCKER_WAIT_SECONDS:-2700}"
+
+# Docker Desktop starts only when Tony logs in to Windows, so after a Windows Update reboot
+# a timer can fire before the daemon exists. The 2026-12-11 backup failed that way. Wait
+# for it (default 45 min, under the backup's 3 h timeout), then fail loudly as before.
+for _ in $(seq 1 $((DOCKER_WAIT / 15))); do
+  docker info >/dev/null 2>&1 && break
+  sleep 15
+done
+docker info >/dev/null 2>&1 || { echo "docker daemon not available after ${DOCKER_WAIT}s" >&2; exit 1; }
 
 if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" != "true" ]; then
   echo "$CONTAINER was not running ($(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} finished={{.State.FinishedAt}}' "$CONTAINER")); starting it"

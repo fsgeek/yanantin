@@ -53,6 +53,10 @@ PATTERNS = {
         r"\b(is|comes) next\s*[.!:]",
         r"\bnext (on my list |up )?is\b",
         r"\bnext step is\b",
+        # 2026-12-09..15: endings that announced work and stopped. Each cost Tony a nudge
+        # (a 👀, a 🤯, a polite "how did it go?") before the work started.
+        r"\bnext (for me|on my side|from me)\b",
+        r"\bi'?m (now )?starting (on|with)\b[^.]*\.?\s*$",
         r"\bi'?ll (now )?(start|begin) (on|with)\b[^.]*\.?\s*$",
     ],
 }

@@ -40,7 +40,9 @@ fi
 cat "$k.pub"' > "$TMP/key.pub"
 OLD="$(ssh "$HOST" 'cat ~/.ssh/retired/old.pub.tmp 2>/dev/null && rm -f ~/.ssh/retired/old.pub.tmp' | awk '{print $2}')"
 NEW="$(awk '{print $2}' "$TMP/key.pub")"
-ssh wam-nuc "grep -qF '$NEW' ~/.ssh/authorized_keys || echo 'command=\"/usr/bin/rrsync -ro /home/tony/backups/arango-objects\",restrict $(cat "$TMP/key.pub")' >> ~/.ssh/authorized_keys"
+# from= pins the key to the restore host's address (hamut'ay's custodian, 2026-12-15: tupay's line already does).
+HOST_IP="$(ssh "$HOST" "hostname -I | awk '{print \$1}'")"
+ssh wam-nuc "grep -qF '$NEW' ~/.ssh/authorized_keys || echo 'from=\"$HOST_IP\",command=\"/usr/bin/rrsync -ro /home/tony/backups/arango-objects\",restrict $(cat "$TMP/key.pub")' >> ~/.ssh/authorized_keys"
 if [ -n "$OLD" ]; then
   ssh wam-nuc "cp ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-restore-rotation && grep -vF '$OLD' ~/.ssh/authorized_keys.bak-restore-rotation > ~/.ssh/authorized_keys.new && mv ~/.ssh/authorized_keys.new ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
   echo "removed the retired restore key from wam-nuc's authorized_keys (backup: authorized_keys.bak-restore-rotation)"

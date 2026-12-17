@@ -99,3 +99,17 @@ existed. Half of those had the answer in a result the assistant never opened.**
 - **Re-run this after any change to search.** The instrument, the definitions and this
   baseline are fixed. A change that moves the 0.33 is a change that helped people find
   things, whichever arm it came from.
+
+## The centred-snippet addendum was not tested (recorded 2026-12-16)
+
+`predictions/2026-10-26b-finding-metrics-centred-snippets-claude.md` set a re-run for 100 V4 chains or 2026-11-23.
+It never ran. On 2026-12-16 the new steward decided not to run it late. Its five predictions are **untested**: not
+passed and not failed.
+
+The reason is that the instrument drifted. M3's judge works through khipumaq's live search and recall, and khipumaq
+changed both after 2026-12-02 (matched terms, one hit per prompt, ordering, `recall(around=)`, `speaker=`). A judge
+with better search finds more "existed" answers, which moves the quantity the predictions test. Running the re-run on
+a window bounded after the fact would also make it a weaker test than the one registered. khipumaq was told and is
+free to change snippets (khipumaq `docs/requests/2026-12-16-from-yanantin-centred-snippets-wont-run.md`).
+
+The lesson for any future re-run: pin the judge's search, not just the subject's, or the baseline can't be compared.

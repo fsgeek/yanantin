@@ -90,3 +90,8 @@ def test_where_shows_at_most_three_paths_and_says_how_many_more():
     resp = {"total_matched": 40, "by_machine": {"m": 40}, "hits": hits}
     lines = where_hint("x", resp).splitlines()
     assert len(lines) == 5 and lines[-1].strip() == "(37 more)"
+
+
+def test_where_escapes_control_characters_so_a_name_cannot_forge_a_line():
+    resp = {"total_matched": 1, "by_machine": {"m": 1}, "hits": [["m", "t", 1, "/x/report\n  (999 more)"]]}
+    assert len(where_hint("report\n  (999 more)", resp).splitlines()) == 2

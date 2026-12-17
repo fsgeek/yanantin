@@ -89,21 +89,31 @@ def _home(path: str) -> str:
     return "~" + path[len(home_dir):] if path.startswith(home_dir + "/") else path
 
 
+def _shown(text: str) -> str:
+    """A name as printed: control characters escaped, so a file name can't forge a line."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
 def where_hint(name: str, response: dict) -> str:
     """Where a name lives, in a few lines, or "" when the index has nothing.
 
-    Shortest paths first: a working copy is usually nearer the top than its backups.
+    Shortest paths first: a working copy is usually nearer the top than its backups. Only the
+    hits the query returned are ranked (the newest WHERE_LIMIT), so a much older working copy
+    under many newer copies can be missed; the count line still says how many there are.
     """
     total = response["total_matched"]
     if not total:
         return ""
     machines = ", ".join(f"{n:,} {m}" for m, n in sorted(response["by_machine"].items(), key=lambda kv: -kv[1]))
     hits = sorted(response.get("hits", []), key=lambda h: (len(h[3]), h[3]))[:3]
-    lines = [f"yanantin: {total:,} named {name} ({machines})"]
-    lines += [f"  {m:<20} {_home(path)}" for m, _, _, path in hits]
+    lines = [f"yanantin: {total:,} named {_shown(name)} ({machines})"]
+    lines += [f"  {m:<20} {_shown(_home(path))}" for m, _, _, path in hits]
     if total > len(hits):
         lines.append(f"  ({total - len(hits):,} more)")
     return "\n".join(lines)
+
+
+WHERE_LIMIT = 200
 
 
 def run(lines: Iterable[str], finder: Callable, out: TextIO, render: Callable = human) -> None:
@@ -143,8 +153,10 @@ def main(argv: list[str] | None = None) -> None:
     def finder(query: CompiledQuery) -> dict:
         return render_json(find_objects(db, query, activity=activity, obfuscator=obf))
 
-    if args.where:
-        hint = where_hint(args.where, finder(CompiledQuery(name=args.where, limit=20)))
+    if args.where is not None:
+        if not args.where:
+            return
+        hint = where_hint(args.where, finder(CompiledQuery(name=args.where, limit=WHERE_LIMIT)))
         if hint:
             print(hint)
         return

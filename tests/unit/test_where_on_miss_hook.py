@@ -34,3 +34,29 @@ def test_read_of_a_missing_file_uses_its_path():
     event = {"tool_name": "Read", "tool_input": {"file_path": "/home/t/projects/x/epistemic-congestion.md"},
              "tool_response": "File does not exist."}
     assert hook.missing_names(event) == ["epistemic-congestion.md"]
+
+
+# Codex review, 2026-12-16.
+
+def test_names_with_spaces_and_python_errors():
+    assert hook.missing_names(bash("bash: cd: My Project: No such file or directory")) == ["My Project"]
+    err = "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/My Notes'"
+    assert hook.missing_names(bash(err)) == ["My Notes"]
+    assert hook.missing_names(bash('cat: "my file": No such file or directory')) == ["my file"]
+    assert hook.missing_names(bash("cat: café: No such file or directory")) == ["café"]
+
+
+def test_file_contents_are_not_diagnostics():
+    read_ok = {"tool_name": "Read", "hook_event_name": "PostToolUse", "tool_input": {"file_path": "/d/guide.md"},
+               "tool_response": "1\tcat: config.yaml: No such file or directory\n"}
+    assert hook.missing_names(read_ok) == []
+    stdout_only = {"tool_name": "Bash", "tool_response": {"stdout": "x: config.yaml: No such file or directory",
+                                                           "stderr": ""}}
+    assert hook.missing_names(stdout_only) == []
+
+
+def test_long_output_is_scanned_quickly():
+    import time
+    t = time.monotonic()
+    hook.missing_names(bash("a" * 200_000 + "\n" + "b: " * 50_000))
+    assert time.monotonic() - t < 0.1

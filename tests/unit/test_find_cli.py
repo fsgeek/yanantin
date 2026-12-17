@@ -53,3 +53,40 @@ def test_the_same_loop_serves_a_file_and_a_person():
     assert seen == ["a", "b", "d"]  # a bad line is reported and the loop goes on
     text = out.getvalue()
     assert text.count("total 1") == 3 and "nme" in text
+
+
+# where: the answer at the moment a cd (or an instance's search) comes up empty (2026-12-16).
+# Tony found tupay-private by hand while the index already knew; a tool he must remember is at the
+# bottom of the chest, so the lookup rides on the failure instead.
+
+from yanantin.find.cli import where_hint  # noqa: E402
+
+
+def _resp(hits, by_machine=None):
+    return {"total_matched": len(hits), "by_machine": by_machine or {}, "hits": hits}
+
+
+def test_where_is_silent_when_the_index_has_nothing():
+    assert where_hint("nosuch", _resp([])) == ""
+
+
+def test_where_names_count_machines_and_shortest_paths_first():
+    home = str(__import__("pathlib").Path.home())
+    hits = [
+        ["wam-nuc", "2026-12-11T20:42Z", 4096, f"{home}/backups/tupay/20261216T111602Z/tupay-private"],
+        ["WAM-THREADRIPPER", "2026-12-11T20:42Z", 4096, f"{home}/backups/tupay/20261213T111637Z/tupay-private"],
+        ["WAM-THREADRIPPER", "2026-12-11T20:42Z", 4096, f"{home}/projects/tupay-private"],
+    ]
+    text = where_hint("tupay-private", _resp(hits, {"WAM-THREADRIPPER": 2, "wam-nuc": 1}))
+    lines = text.splitlines()
+    assert lines[0].startswith("yanantin: 3 named tupay-private")
+    assert "2 WAM-THREADRIPPER" in lines[0] and "1 wam-nuc" in lines[0]
+    assert lines[1].split() == ["WAM-THREADRIPPER", "~/projects/tupay-private"]  # shortest path leads
+    assert len(lines) == 4
+
+
+def test_where_shows_at_most_three_paths_and_says_how_many_more():
+    hits = [["m", "t", 1, f"/p{i}/x"] for i in range(5)]
+    resp = {"total_matched": 40, "by_machine": {"m": 40}, "hits": hits}
+    lines = where_hint("x", resp).splitlines()
+    assert len(lines) == 5 and lines[-1].strip() == "(37 more)"

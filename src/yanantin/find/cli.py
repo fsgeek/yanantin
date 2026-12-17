@@ -3,6 +3,7 @@
     yanantin-find                     # interactive: one query per line
     yanantin-find queries.txt         # the same loop over a file (the regression harness)
     yanantin-find --json queries.txt  # the MCP tool's compact JSON instead of text
+    yanantin-find --where NAME        # one short answer, or nothing (for a failed cd)
 
 A line is key=value pairs (shell quoting), or a JSON object using the tool's
 argument names. Short keys: contains, segment, after, before, machine; segment
@@ -83,6 +84,28 @@ def human(response: dict) -> str:
     return "\n".join(lines)
 
 
+def _home(path: str) -> str:
+    home_dir = str(Path.home())
+    return "~" + path[len(home_dir):] if path.startswith(home_dir + "/") else path
+
+
+def where_hint(name: str, response: dict) -> str:
+    """Where a name lives, in a few lines, or "" when the index has nothing.
+
+    Shortest paths first: a working copy is usually nearer the top than its backups.
+    """
+    total = response["total_matched"]
+    if not total:
+        return ""
+    machines = ", ".join(f"{n:,} {m}" for m, n in sorted(response["by_machine"].items(), key=lambda kv: -kv[1]))
+    hits = sorted(response.get("hits", []), key=lambda h: (len(h[3]), h[3]))[:3]
+    lines = [f"yanantin: {total:,} named {name} ({machines})"]
+    lines += [f"  {m:<20} {_home(path)}" for m, _, _, path in hits]
+    if total > len(hits):
+        lines.append(f"  ({total - len(hits):,} more)")
+    return "\n".join(lines)
+
+
 def run(lines: Iterable[str], finder: Callable, out: TextIO, render: Callable = human) -> None:
     """The loop: parse, find, print; a bad line is reported and the loop goes on."""
     for line in lines:
@@ -107,6 +130,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", nargs="?", help="query lines (default: interactive, or stdin when piped)")
     ap.add_argument("--json", action="store_true", help="print the tool's compact JSON instead of text")
+    ap.add_argument("--where", metavar="NAME", help="where NAME lives: a few lines, or nothing if not indexed")
     args = ap.parse_args(argv)
 
     from yanantin.activity.backends.arango import ArangoDBActivityStreamStore
@@ -119,6 +143,11 @@ def main(argv: list[str] | None = None) -> None:
     def finder(query: CompiledQuery) -> dict:
         return render_json(find_objects(db, query, activity=activity, obfuscator=obf))
 
+    if args.where:
+        hint = where_hint(args.where, finder(CompiledQuery(name=args.where, limit=20)))
+        if hint:
+            print(hint)
+        return
     render = (lambda r: json.dumps(r, separators=(",", ":"))) if args.json else human
     if args.file:
         with open(args.file) as f:

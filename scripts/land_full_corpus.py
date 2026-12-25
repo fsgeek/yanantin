@@ -53,11 +53,27 @@ from yanantin.recorder.storage.local.linux.registration import (
 from yanantin.recorder.storage.objects_definition import OBJECTS_DEFINITION
 
 
+def unreclaimable(memory_stats: dict) -> int:
+    """Container memory the kernel can't drop: anonymous memory (cgroup v2 `anon`, v1 `rss`).
+
+    Not file cache. The kernel reclaims it before the cgroup limit bites, so it never restarts the
+    container. Counting the active part of it (usage - inactive_file, as `docker stats` does) made
+    the guard climb with every nightly backup read, which held the 2026-12-19 refresh for its full
+    hour while ArangoDB itself used under 3 GiB. Without a breakdown, the whole usage counts.
+    """
+    stats = memory_stats.get("stats", {})
+    for key in ("anon", "rss"):
+        if key in stats:
+            return stats[key]
+    return memory_stats.get("usage", 0)
+
+
 def hold_while_above(used, *, limit: float, max_seconds: float, sleep=time.sleep,
                      step: float = 30) -> float:
-    """Wait while used() > limit; return the seconds waited. ArangoDB does not give
-    memory back while idle, so the wait can be endless (2026-10-31: 8.5 h, then
-    systemd killed the refresh); past max_seconds it raises instead."""
+    """Wait while used() > limit; return the seconds waited. The wait can be endless
+    (2026-10-31: 8.5 h, then systemd killed the refresh); past max_seconds it raises
+    instead. (What looked like ArangoDB not giving memory back was the kernel's file
+    cache being counted: see unreclaimable.)"""
     waited = 0.0
     while (now := used()) > limit:
         if waited >= max_seconds:
@@ -307,9 +323,7 @@ def main() -> int:
         container = docker.from_env().containers.get(args.container)
         limit = args.mem_guard_gib * 2**30
         def used() -> int:
-            # As `docker stats` reports it: usage minus reclaimable inactive file cache.
-            m = container.stats(stream=False)["memory_stats"]
-            return m.get("usage", 0) - m.get("stats", {}).get("inactive_file", 0)
+            return unreclaimable(container.stats(stream=False)["memory_stats"])
 
         waited = hold_while_above(
             used, limit=limit,

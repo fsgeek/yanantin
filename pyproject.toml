@@ -35,7 +35,7 @@ semantic = [
 # Embedded-metadata transducer (collector/semantic/content_metadata): PDF
 # document info + XMP, image EXIF. Both read headers only, never page content.
 content-metadata = [
-    "pypdf>=6",
+    "pypdf[crypto]>=6",  # crypto: AES-encrypted PDFs (pypdf raises DependencyError without it)
     "pillow>=11",
 ]
 # The find tool's MCP server (docs/design-find-tool.md). FastMCP was renamed in

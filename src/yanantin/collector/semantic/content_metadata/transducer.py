@@ -112,9 +112,9 @@ def _extract_pdf(f: BinaryIO, metadata: dict, errors: dict) -> None:
     info = _capture(errors, "info", lambda: _pdf_info(reader))
     if info is not None:
         metadata["info"] = info
-    xmp = _capture(errors, "xmp", lambda: reader.xmp_metadata)
+    xmp = _capture(errors, "xmp", lambda: _pdf_xmp(reader))
     if xmp is not None:
-        metadata["xmp"] = xmp.stream.get_data().decode("utf-8", "replace")
+        metadata["xmp"] = xmp
     pages = _capture(errors, "pages", lambda: len(reader.pages))
     if pages is not None:
         metadata["page_count"] = pages
@@ -125,6 +125,15 @@ def _pdf_info(reader) -> dict | None:
     if info is None:
         return None
     return {str(k).removeprefix("/"): _json_safe(info[k]) for k in info}
+
+
+def _pdf_xmp(reader) -> str | None:
+    """The catalog's /Metadata stream as text, unparsed: pypdf's xmp_metadata
+    parses the XML first and drops a packet that is not well-formed."""
+    stream = reader.trailer["/Root"].get("/Metadata")
+    if stream is None:
+        return None
+    return stream.get_object().get_data().decode("utf-8", "replace")
 
 
 def _extract_image(f: BinaryIO, metadata: dict, errors: dict) -> None:

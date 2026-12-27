@@ -1,0 +1,10 @@
+[Unit]
+Description=yanantin: ship each new complete raw collector run to wam-nuc, age-encrypted, once (deploy/backup-raw-runs.sh)
+After=yanantin-collect-msgraph.service
+
+[Service]
+Type=oneshot
+ExecStart=/home/tony/projects/yanantin/deploy/backup-raw-runs.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

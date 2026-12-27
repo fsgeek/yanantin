@@ -1,0 +1,9 @@
+[Unit]
+Description=yanantin: nightly raw-run backup, after the OneDrive and Graph collections, before the 04:30 walk
+
+[Timer]
+OnCalendar=*-*-* 04:05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

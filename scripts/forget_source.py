@@ -1,5 +1,5 @@
-"""Forget one source entirely: its Objects, the edges touching them, its activity facts,
-and its registrant. For mindful forgetting, the owner's choice not to keep a machine.
+"""Forget one source entirely: its Objects, what was extracted from them, the edges touching
+either, its activity facts, and its registrant. For mindful forgetting, the owner's choice not to keep a machine.
 
 This is NOT deduplication. Copies are custody (docs/north-star.md) and are never
 removed for being copies. This removes a source its owner chose to forget.
@@ -19,20 +19,47 @@ VIEW = "objects_find_md"
 BATCH = 2000  # ~8 s a batch; 20000 outran the driver's 60 s client timeout
 
 
-def _remove(db, keys: list[str], deleted: dict) -> None:
-    """Remove these Objects and every edge touching them; count only what existed.
-    Edges go first in the same query, so an interruption never strands an edge."""
+def _remove(db, keys: list[str], deleted: dict, *, objects: str = "Objects",
+            edges: str = "Relationships") -> None:
+    """Remove these Objects, everything extracted from them, and every edge touching either;
+    count only what existed. Each query removes edges before the documents they join, so an
+    interruption never strands an edge.
+
+    "Everything extracted from them": a document at the _from end of an `extracted_from` edge
+    into a forgotten Object (content metadata today, every later transducer the same way).
+    Forgetting a source means everything (2026-12-01), so its files' derived records go too.
+    """
+    derived = list(db.aql.execute(
+        f"""FOR k IN @keys LET id = CONCAT("{objects}/", k)
+              FOR e IN {edges} FILTER e._to == id AND e.relation_type == "extracted_from"
+              RETURN DISTINCT e._from""",
+        bind_vars={"keys": keys}, max_runtime=600))
+    by_collection: dict[str, list[str]] = {}
+    for doc_id in derived:
+        collection, key = doc_id.split("/", 1)
+        by_collection.setdefault(collection, []).append(key)
+    for collection, derived_keys in sorted(by_collection.items()):
+        removed_docs, removed_edges = list(db.aql.execute(
+            f"""LET ids = (FOR k IN @keys LET d = DOCUMENT({collection}, k) FILTER d != null RETURN d._id)
+               LET es = UNIQUE(FLATTEN(FOR id IN ids RETURN (
+                          FOR e IN {edges} FILTER e._from == id OR e._to == id RETURN e._key)))
+               LET re = (FOR k IN es REMOVE k IN {edges} RETURN 1)
+               LET rd = (FOR id IN ids REMOVE PARSE_IDENTIFIER(id).key IN {collection} RETURN 1)
+               RETURN [LENGTH(rd), LENGTH(re)]""",
+            bind_vars={"keys": derived_keys}, max_runtime=600))[0]
+        deleted["derived"] = deleted.get("derived", 0) + removed_docs
+        deleted["edges"] += removed_edges
     # Two objects in one batch can share an edge, so edges are gathered unique first.
-    objects, edges = list(db.aql.execute(
-        """LET ids = (FOR k IN @keys LET d = DOCUMENT(Objects, k) FILTER d != null RETURN d._id)
+    removed_objects, removed_edges = list(db.aql.execute(
+        f"""LET ids = (FOR k IN @keys LET d = DOCUMENT({objects}, k) FILTER d != null RETURN d._id)
            LET es = UNIQUE(FLATTEN(FOR id IN ids RETURN (
-                      FOR e IN Relationships FILTER e._from == id OR e._to == id RETURN e._key)))
-           LET re = (FOR k IN es REMOVE k IN Relationships RETURN 1)
-           LET ro = (FOR id IN ids REMOVE PARSE_IDENTIFIER(id).key IN Objects RETURN 1)
+                      FOR e IN {edges} FILTER e._from == id OR e._to == id RETURN e._key)))
+           LET re = (FOR k IN es REMOVE k IN {edges} RETURN 1)
+           LET ro = (FOR id IN ids REMOVE PARSE_IDENTIFIER(id).key IN {objects} RETURN 1)
            RETURN [LENGTH(ro), LENGTH(re)]""",
         bind_vars={"keys": keys}, max_runtime=600))[0]
-    deleted["objects"] += objects
-    deleted["edges"] += edges
+    deleted["objects"] += removed_objects
+    deleted["edges"] += removed_edges
     print(json.dumps(deleted), flush=True)
 
 

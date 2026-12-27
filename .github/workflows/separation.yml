@@ -102,7 +102,7 @@ jobs:
         run: uv python install 3.14
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        run: uv sync --extra dev --extra content-metadata
 
       - name: Provision apacheta_test DB/user + write db.ini
         env:

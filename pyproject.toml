@@ -32,6 +32,12 @@ semantic = [
     # Per-format extras (unstructured[md], [pdf], ...) install on demand.
     "unstructured>=0.23",
 ]
+# Embedded-metadata transducer (collector/semantic/content_metadata): PDF
+# document info + XMP, image EXIF. Both read headers only, never page content.
+content-metadata = [
+    "pypdf>=6",
+    "pillow>=11",
+]
 # The find tool's MCP server (docs/design-find-tool.md). FastMCP was renamed in
 # mcp 2, so the bound matches khipumaq's.
 find-mcp = [

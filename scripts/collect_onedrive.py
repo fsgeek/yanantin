@@ -13,36 +13,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import msal
-import requests
-
+from yanantin.collector.msgraph.auth import make_get
 from yanantin.collector.storage.cloud.onedrive.collector import collect
 
-SECRETS = Path.home() / ".yanantin/config/secrets"
 RUNS = Path.home() / ".yanantin/collect/onedrive"
-
-
-def make_get():
-    cfg = json.loads((SECRETS / "msgraph.json").read_text())
-    cache = msal.SerializableTokenCache()
-    cache.deserialize((SECRETS / "msgraph-cache.bin").read_text())
-    app = msal.PublicClientApplication(cfg["client_id"], authority=cfg["authority"], token_cache=cache)
-    account = app.get_accounts()[0]
-    session = requests.Session()
-
-    def get(url):
-        tok = app.acquire_token_silent(cfg["scope"], account=account)
-        if not tok or "access_token" not in tok:
-            raise SystemExit("Graph token refresh failed: sign in again (docs/credentials.md)")
-        if cache.has_state_changed:
-            (SECRETS / "msgraph-cache.bin").write_text(cache.serialize())
-        r = session.get(url, headers={"Authorization": "Bearer " + tok["access_token"]}, timeout=120)
-        try:
-            body = r.json()
-        except ValueError:
-            body = {}
-        return r.status_code, dict(r.headers), body
-    return get
 
 
 def main() -> int:

@@ -19,6 +19,7 @@ that on or after 2027-01-08:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -226,17 +227,23 @@ HINT_PREFIX = "That path isn't there, but the yanantin index has seen the name"
 _missing_names = None
 
 
+HOOK_PIN = Path(__file__).resolve().parent / "measure_pins" / f"where_on_miss_{HOOK_COMMIT}.py"
+HOOK_BLOB = "09f7a060b49c3a8aeca2901f7dd08f36c7081adc"  # git rev-parse 8f73bbe9:scripts/hooks/where-on-miss.py
+
+
 def missing_names(event: dict) -> list[str]:
     """`missing_names()` from scripts/hooks/where-on-miss.py as of commit 8f73bbe9, never the working tree.
 
-    The file is read with `git show 8f73bbe9:scripts/hooks/where-on-miss.py` in this script's
-    repository, once, and run as a module of its own.
+    Read from a frozen copy (scripts/measure_pins/), checked byte for byte against that commit's git blob
+    hash before use, so it needs no git history: CI's shallow clone has none (2026-12-27). Run once, as a
+    module of its own.
     """
     global _missing_names
     if _missing_names is None:
-        source = subprocess.run(["git", "show", f"{HOOK_COMMIT}:scripts/hooks/where-on-miss.py"],
-                                cwd=Path(__file__).resolve().parent, capture_output=True, text=True,
-                                check=True).stdout
+        source = HOOK_PIN.read_bytes()
+        blob = hashlib.sha1(b"blob %d\0" % len(source) + source).hexdigest()
+        if blob != HOOK_BLOB:
+            raise RuntimeError(f"{HOOK_PIN} is not where-on-miss.py as of {HOOK_COMMIT} (blob {blob})")
         module = types.ModuleType(f"where_on_miss_{HOOK_COMMIT}")
         exec(compile(source, f"where-on-miss.py@{HOOK_COMMIT}", "exec"), module.__dict__)
         _missing_names = module.missing_names

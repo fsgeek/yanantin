@@ -1,0 +1,13 @@
+[Unit]
+Description=yanantin: nightly Graph mail and calendar delta collection, then landing as activity facts
+After=yanantin-collect-onedrive.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/tony/projects/yanantin
+ExecStart=/home/tony/.local/bin/uv run --with msal --with requests python -W ignore scripts/collect_msgraph.py mail
+ExecStart=/home/tony/.local/bin/uv run --with msal --with requests python -W ignore scripts/collect_msgraph.py calendar
+ExecStartPost=/home/tony/.local/bin/uv run python -W ignore scripts/land_msgraph.py mail
+ExecStartPost=/home/tony/.local/bin/uv run python -W ignore scripts/land_msgraph.py calendar
+Nice=10
+TimeoutStartSec=2h

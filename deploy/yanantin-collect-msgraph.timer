@@ -1,0 +1,9 @@
+[Unit]
+Description=yanantin: nightly Graph mail and calendar collection, after OneDrive and before the 04:30 walk
+
+[Timer]
+OnCalendar=*-*-* 03:45:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

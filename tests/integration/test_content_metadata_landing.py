@@ -3,13 +3,16 @@ import json
 from uuid import uuid4, uuid5
 
 import pytest
-from PIL import Image
 
-from yanantin.collector.semantic.content_metadata.transducer import transduce
-from yanantin.recorder.semantic.content_metadata.landing import (
+pytest.importorskip("PIL")  # the optional `content-metadata` extra
+
+from PIL import Image  # noqa: E402
+
+from yanantin.collector.semantic.content_metadata.transducer import transduce  # noqa: E402
+from yanantin.recorder.semantic.content_metadata.landing import (  # noqa: E402
     content_metadata_registrar, land_jsonl, register, storage_object_key, write_jsonl,
 )
-from yanantin.recorder.storage.local.linux.normalize import NAMESPACE
+from yanantin.recorder.storage.local.linux.normalize import NAMESPACE  # noqa: E402
 
 
 @pytest.fixture

@@ -4,15 +4,20 @@ from pathlib import Path
 from uuid import uuid4, uuid5
 
 import pytest
-from PIL import ExifTags, Image
-from PIL.TiffImagePlugin import IFDRational
-from pypdf import PdfWriter
-from pypdf.generic import NameObject
 
-from yanantin.collector.semantic.content_metadata.transducer import (
+# The optional `content-metadata` extra; CI installs it, a plain dev environment skips.
+pytest.importorskip("PIL")
+pytest.importorskip("pypdf")
+
+from PIL import ExifTags, Image  # noqa: E402
+from PIL.TiffImagePlugin import IFDRational  # noqa: E402
+from pypdf import PdfWriter  # noqa: E402
+from pypdf.generic import NameObject  # noqa: E402
+
+from yanantin.collector.semantic.content_metadata.transducer import (  # noqa: E402
     TRANSDUCER_ID, ContentMetadataObject, transduce,
 )
-from yanantin.recorder.storage.local.linux.normalize import NAMESPACE
+from yanantin.recorder.storage.local.linux.normalize import NAMESPACE  # noqa: E402
 
 
 @pytest.mark.parametrize("filename", ["missing.pdf", "text.pdf", "truncated.pdf", "garbage.jpg"])

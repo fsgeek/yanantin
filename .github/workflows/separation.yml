@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'src/**'
+      - 'scripts/**'   # the unit tests cover scripts/ too (2026-12-27: a scripts-only fix never ran CI)
       - 'tests/**'
       - 'pyproject.toml'
       - '.github/workflows/**'

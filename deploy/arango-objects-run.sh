@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # How arango-objects (yanantin's file index, host port 8532) is created. The data
-# lives in the named volume yanantin-objects-data, so recreating the container
-# keeps it. Stop the refresh and check for running queries first.
+# lives in a named volume ($VOLUME below), so recreating the container keeps it.
+#
+# 2026-12-29: the volume is yanantin-objects-data-r20261228. The old one,
+# yanantin-objects-data, hit RocksDB block-checksum corruption during the morning landing
+# (first logged 11:48:37Z). It was rebuilt from the 12-28 snapshot (taken before the
+# corruption) with the users carried over from a _users dump; every collection count
+# matched. The old volume and its stopped container (arango-objects-corrupt-20261229) are
+# kept as evidence until the cause is understood. Stop the refresh and check for running queries first.
 #
 # ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY must sit well below the 12 GiB cap and
 # below the landing's 9 GiB memory guard (scripts/land_full_corpus.py). ArangoDB
@@ -26,10 +32,11 @@
 # available ... status: 500") and left the container created but stopped; a plain
 # `docker start arango-objects` a minute later worked. Check it is up before leaving.
 set -euo pipefail
+VOLUME="${VOLUME:-yanantin-objects-data-r20261228}"
 
 docker run -d --name arango-objects --restart always \
   --memory 12g --memory-swap 24g \
   -p 127.0.0.1:8532:8529 \
-  -v yanantin-objects-data:/var/lib/arangodb3 \
+  -v "$VOLUME":/var/lib/arangodb3 \
   -e ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=8G \
   arangodb/enterprise:3.12.9.4

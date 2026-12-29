@@ -115,3 +115,24 @@ def test_provider_identity():
     """Mail and calendar have distinct provider IDs and use a catalog separate from find."""
     assert KINDS["mail"]["provider"] != KINDS["calendar"]["provider"]
     assert ACTIVITY_REGISTRANTS != REGISTRANTS
+
+
+def test_sparse_read_state_records_land_idempotently(tmp_path):
+    """A mail delta record with only id, isRead and parentFolderId (a message marked read) has no
+    changeKey, etag or receivedDateTime: it lands at the run time, versioned by its contents, so a
+    reland stores nothing and a different change is a different fact (2026-12-29)."""
+    folders = [{"id": "f1", "wellKnownName": "inbox", "displayName": "Incoming"}]
+    read = {"@odata.type": "#microsoft.graph.message", "id": "m1", "isRead": True, "parentFolderId": "f1"}
+    unread = {**read, "isRead": False}
+    run = write_run(tmp_path, FIRST, {"folders.jsonl": folders, "messages.jsonl": [
+        {"mailFolderId": "f1", "item": read}, {"mailFolderId": "f1", "item": unread}]})
+    store = InMemoryActivityStreamStore()
+    provider = KINDS["mail"]["provider"]
+    for stored, present in [(2, 0), (0, 2)]:
+        assert land_run(store, tmp_path, run, "mail") == {
+            "run": FIRST, "items": 2, "removed": 0, "stored": stored, "already_present": present}
+    observed = datetime.fromisoformat("2026-01-01T01:02:03+00:00")
+    facts = [f for f in store.query_range(provider)]
+    assert len(facts) == 2
+    assert all(f.timestamp == observed for f in facts)
+    assert sorted(f.data["item"]["isRead"] for f in facts) == [False, True]

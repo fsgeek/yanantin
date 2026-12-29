@@ -5,13 +5,17 @@ line in it becomes one FactRecord in the ActivityStreamStore under the kind's pr
 
 - fact id: uuid5(provider, f"{item id}:{changeKey}"), so relanding a run writes nothing new and a
   changed item (a new changeKey) is a new fact; earlier facts are never touched. Graph gives an
-  expanded calendar occurrence no changeKey, so its `@odata.etag` stands in.
+  expanded calendar occurrence no changeKey, so its `@odata.etag` stands in. A sparse change
+  record with neither (Graph reports a message marked read as only id, isRead and
+  parentFolderId) is versioned by "sha256:" + the hash of its fields as JSON with sorted keys,
+  so relanding stays idempotent and each distinct change is its own fact.
 - `@removed` items: uuid5(provider, f"{item id}:@removed:{run name}"), one removal fact per run
   that reports it, with Graph's reason under data["removed"].
 - timestamp: mail uses receivedDateTime, except in the folder whose wellKnownName is
   "sentitems", which uses sentDateTime (receivedDateTime when Graph gives no sentDateTime);
   events use start, converted to UTC from start.dateTime in start.timeZone (an IANA name or
-  UTC; future times are kept). A removal's timestamp is the run time.
+  UTC; future times are kept). A removal's timestamp is the run time, and so is that of a sparse
+  mail record that carries neither time.
 - data: {"item": every Graph field except body, uniqueBody and internetMessageHeaders (those stay
   only in the raw run), "folder" (mail) or "calendar" (events): the container's identity and name
   as the run's and earlier runs' folders.jsonl / calendars.jsonl give them, "observed_at": the
@@ -91,11 +95,23 @@ def containers(runs: Path, run: Path, kind: str) -> dict[str, dict]:
     return out
 
 
-def mail_timestamp(item: dict, folder: dict | None) -> datetime:
-    """sentDateTime in the Sent Items folder (when Graph gives one), else receivedDateTime."""
+def mail_timestamp(item: dict, folder: dict | None, observed: datetime) -> datetime:
+    """sentDateTime in the Sent Items folder (when Graph gives one), else receivedDateTime, else
+    (a sparse change record such as a read-state change) the run time."""
     if (folder or {}).get("wellKnownName") == "sentitems" and item.get("sentDateTime"):
         return graph_time(item["sentDateTime"])
-    return graph_time(item["receivedDateTime"])
+    if item.get("receivedDateTime"):
+        return graph_time(item["receivedDateTime"])
+    return observed
+
+
+def item_version(item: dict) -> str:
+    """changeKey, else @odata.etag, else a hash of the item's fields (a sparse change record)."""
+    if item.get("changeKey"):
+        return item["changeKey"]
+    if item.get("@odata.etag"):
+        return item["@odata.etag"]
+    return "sha256:" + hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
 
 
 def event_timestamp(item: dict) -> datetime:
@@ -124,8 +140,8 @@ def facts(runs: Path, run: Path, kind: str) -> Iterator[FactRecord]:
                 yield FactRecord(id=uuid5(provider, f"{item['id']}:@removed:{run.name}"),
                                  provider_id=provider, timestamp=observed, data=data)
                 continue
-            version = item.get("changeKey") or item["@odata.etag"]
-            when = mail_timestamp(item, container) if kind == "mail" else event_timestamp(item)
+            version = item_version(item)
+            when = mail_timestamp(item, container, observed) if kind == "mail" else event_timestamp(item)
             yield FactRecord(id=uuid5(provider, f"{item['id']}:{version}"),
                              provider_id=provider, timestamp=when, data=data)
 

@@ -8,8 +8,10 @@ heartbeat, not inside the residents' loop. Its discipline is copied here:
 
 - One wake a day at most (the ledger is checked), with a turn cap. A day already used is a
   recorded rest, not a silent stop.
-- An append-only record: docs/steward-wakes.jsonl, one line per run (rest, nothing overdue, or a
-  wake with its item, exit status, duration, turns and cost as claude reports them).
+- An append-only record: docs/steward-wakes.jsonl, one line per wake or rest (item, branch, the
+  session's summary, exit status, duration, turns and cost as claude reports them), committed
+  locally by this script so the checkout stays clean. A day with nothing overdue is only logged
+  to the journal, so the record isn't a daily stream of no-ops.
 - No irreversible action, enforced outside the model (security review, 2026-12-29): the session
   runs in its own git worktree on its own branch (steward-wake/<date>), with an allowlist of
   commands instead of bare Bash (git status/diff/log/add/commit, pytest, ruff), reads of secret
@@ -140,9 +142,13 @@ def make_worktree(today: date, item_id: str) -> tuple[Path, str]:
 
 
 def append(entry: dict) -> None:
+    """Append to the ledger and commit it locally (the next steward's sync pushes it)."""
     with LEDGER.open("a") as f:
         f.write(json.dumps(entry, sort_keys=True) + "\n")
     print(json.dumps(entry, sort_keys=True))
+    subprocess.run(["git", "add", str(LEDGER)], cwd=REPO, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", f"steward wake: {entry.get('outcome')} {entry.get('item', '')}".strip(),
+                    "--", str(LEDGER)], cwd=REPO, check=True)
 
 
 def main() -> int:
@@ -158,7 +164,7 @@ def main() -> int:
         print(json.dumps({**base, "would_wake_for": items[0]["id"] if items else None}))
         return 0
     if not items:
-        append({**base, "outcome": "nothing overdue"})
+        print(json.dumps({**base, "outcome": "nothing overdue"}))
         return 0
     if woke_today(LEDGER.read_text().splitlines() if LEDGER.exists() else [], today):
         append({**base, "outcome": "rest: already woke today"})

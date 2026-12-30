@@ -1,0 +1,9 @@
+[Unit]
+Description=yanantin: daily check for overdue steward items, after the night's collection, walk, backup and attestation
+
+[Timer]
+OnCalendar=*-*-* 09:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=yanantin: wake a steward session for the oldest overdue register item, at most once a day (scripts/steward_wake.py)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/tony/projects/yanantin
+# node for plugin hooks (found missing in the 2026-12-29 systemd smoke test); claude in ~/.local/bin.
+Environment=PATH=/home/tony/.local/bin:/home/tony/.nvm/versions/node/v24.4.1/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/tony/.local/bin/uv run python -W ignore scripts/steward_wake.py
+Nice=10
+TimeoutStartSec=3h

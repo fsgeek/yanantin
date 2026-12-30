@@ -8,13 +8,15 @@ heartbeat, not inside the residents' loop. Its discipline is copied here:
 
 - One wake a day at most (the ledger is checked), with a turn cap. A day already used is a
   recorded rest, not a silent stop.
-- An append-only record: docs/steward-wakes.jsonl, one line per wake or rest (item, branch, the
-  session's summary, exit status, duration, turns and cost as claude reports them), committed
-  locally by this script so the checkout stays clean. A day with nothing overdue is only logged
+- An append-only record: docs/steward-wakes.jsonl, one line per wake or rest with structured fields
+  only (item, branch, exit status, duration, turns, cost as claude reports them), committed locally
+  by this script with hooks off so the checkout stays clean. The session's own summary goes to the
+  journal and its branch, through human review. A day with nothing overdue is only logged
   to the journal, so the record isn't a daily stream of no-ops.
 - No irreversible action, enforced outside the model (security review, 2026-12-29): the session
   runs in its own git worktree on its own branch (steward-wake/<date>), with an allowlist of
-  commands instead of bare Bash (git status/diff/log/add/commit, pytest, ruff), reads of secret
+  commands instead of bare Bash (git status/diff/log/add/commit), edits scoped to the worktree,
+  no test runner (a human runs the tests on review), reads of secret
   directories denied, and an environment built from an allowlist, with no SSH agent and a git
   ssh command that fails, so it cannot push. A human or the next steward reviews and merges the
   branch. The ledger line (written here, outside the session, on main) names the branch and
@@ -23,6 +25,11 @@ heartbeat, not inside the residents' loop. Its discipline is copied here:
   projects' words.
 - The login token is passed only to this process, as CLAUDE_CODE_OAUTH_TOKEN, read from
   ~/.config/yanantin/anthropic.env. Never ANTHROPIC_API_KEY (that variable once billed Tony ~$500).
+
+NOT YET UNATTENDED: a second review (2026-12-29) showed a model-side allowlist cannot contain an
+unattended session (a test runner executes files it wrote; git options reach outside the worktree).
+SANDBOX_READY stays False until the session runs inside an OS-level sandbox (bubblewrap or Claude
+Code's sandbox): register item steward-wake-sandbox.
 
 Overdue: an Open row whose due cell starts with a date before today and whose "waiting on" cell
 starts with "steward", or with "time" (a timed item becomes the steward's once its date passes).
@@ -50,10 +57,9 @@ TOKEN_FILE = Path.home() / ".config" / "yanantin" / "anthropic.env"
 MAX_TURNS = 60
 ENV_KEEP = ("HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TZ", "XDG_RUNTIME_DIR")
 PATH = "/home/tony/.local/bin:/home/tony/.nvm/versions/node/v24.4.1/bin:/usr/local/bin:/usr/bin:/bin"
-ALLOWED = ["Read", "Grep", "Glob", "Edit", "Write",
+ALLOWED = ["Read", "Grep", "Glob",
            "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
            "Bash(git add:*)", "Bash(git commit:*)",
-           "Bash(uv run --extra dev pytest:*)", "Bash(uv run pytest:*)", "Bash(uvx ruff check:*)",
            "mcp__qhaway__recall", "mcp__qhaway__remember", "mcp__khipumaq__search",
            "mcp__khipumaq__recall", "mcp__yanantin__find_objects"]
 DENIED = ["Read(~/.config/**)", "Read(~/.yanantin/config/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)",
@@ -124,6 +130,17 @@ def prompt(item: dict) -> str:
     )
 
 
+# Not run unattended until an OS-level sandbox exists (security review, 2026-12-29): a model-side
+# allowlist cannot contain a session whose files a test runner or git option can execute or reach.
+# The register item steward-wake-sandbox holds the plan; until then this refuses to wake.
+SANDBOX_READY = False
+
+
+def allowed_for(worktree: Path) -> list[str]:
+    """ALLOWED plus Edit and Write scoped to this run's worktree (absolute-path rule syntax)."""
+    return [*ALLOWED, f"Edit(/{worktree}/**)", f"Write(/{worktree}/**)"]
+
+
 def child_env(token_value: str) -> dict:
     """The session's environment, from an allowlist: no SSH agent, no cloud or GitHub tokens, and a
     git ssh command that fails, so nothing it runs can push or reach another host by ssh."""
@@ -141,14 +158,22 @@ def make_worktree(today: date, item_id: str) -> tuple[Path, str]:
     return path, branch
 
 
+LEDGER_FIELDS = ("started", "outcome", "item", "branch", "exit", "seconds", "turns", "cost_usd", "subtype")
+GIT_SAFE = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false"]
+
+
 def append(entry: dict) -> None:
-    """Append to the ledger and commit it locally (the next steward's sync pushes it)."""
-    with LEDGER.open("a") as f:
-        f.write(json.dumps(entry, sort_keys=True) + "\n")
+    """Commit structured fields only to the ledger on main; free text (the session's summary,
+    stderr) goes to the journal and stays on the wake branch for review. The commit ignores hooks
+    and session-writable config (security review, 2026-12-29)."""
     print(json.dumps(entry, sort_keys=True))
-    subprocess.run(["git", "add", str(LEDGER)], cwd=REPO, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", f"steward wake: {entry.get('outcome')} {entry.get('item', '')}".strip(),
-                    "--", str(LEDGER)], cwd=REPO, check=True)
+    record = {k: entry[k] for k in LEDGER_FIELDS if k in entry}
+    with LEDGER.open("a") as f:
+        f.write(json.dumps(record, sort_keys=True) + "\n")
+    subprocess.run([*GIT_SAFE, "add", "--", str(LEDGER)], cwd=REPO, check=True)
+    subprocess.run([*GIT_SAFE, "commit", "-q", "--no-verify", "-m",
+                    f"steward wake: {record.get('outcome')} {record.get('item', '')}".strip(), "--", str(LEDGER)],
+                   cwd=REPO, check=True)
 
 
 def main() -> int:
@@ -170,11 +195,15 @@ def main() -> int:
         append({**base, "outcome": "rest: already woke today"})
         return 0
     item = items[0]
+    if not SANDBOX_READY:
+        print(json.dumps({**base, "outcome": "not woken: no sandbox yet (register: steward-wake-sandbox)",
+                          "item": item["id"]}))
+        return 0
     worktree, branch = make_worktree(today, item["id"])
     t0 = time.monotonic()
     proc = subprocess.run(
         ["claude", "-p", prompt(item), "--output-format", "json", "--max-turns", str(MAX_TURNS),
-         "--permission-mode", "dontAsk", "--allowedTools", *ALLOWED, "--disallowedTools", *DENIED],
+         "--permission-mode", "dontAsk", "--allowedTools", *allowed_for(worktree), "--disallowedTools", *DENIED],
         cwd=worktree, env=child_env(token()), capture_output=True, text=True, timeout=3 * 3600)
     try:
         out = json.loads(proc.stdout)

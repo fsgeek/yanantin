@@ -58,3 +58,22 @@ def test_the_session_is_never_told_to_push():
     item = {"id": "a", "due_date": "2026-12-20", "waiting": "steward", "commitment": "x"}
     text = sw.prompt(item)
     assert "never push" in text and "docs/requests/" in text and "`a`" in text
+
+
+def test_session_environment_is_an_allowlist(monkeypatch):
+    """Nothing reaches the session by accident: no SSH agent, no API key, no cloud or GitHub
+    tokens, and a git ssh command that fails; the login token is the only credential."""
+    for k, v in {"SSH_AUTH_SOCK": "/tmp/agent", "ANTHROPIC_API_KEY": "x", "GH_TOKEN": "y",
+                 "AWS_SECRET_ACCESS_KEY": "z", "HOME": "/home/t", "LANG": "C.UTF-8"}.items():
+        monkeypatch.setenv(k, v)
+    env = sw.child_env("token-value")
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "token-value"
+    assert env["GIT_SSH_COMMAND"] == "/bin/false" and env["HOME"] == "/home/t"
+    for k in ("SSH_AUTH_SOCK", "ANTHROPIC_API_KEY", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"):
+        assert k not in env
+
+
+def test_no_bare_bash_and_secrets_denied():
+    assert "Bash" not in sw.ALLOWED and all(not a.startswith("Bash(rm") for a in sw.ALLOWED)
+    assert not any(a.startswith(("Bash(git push", "Bash(git -C")) for a in sw.ALLOWED)
+    assert "Read(~/.config/**)" in sw.DENIED and "Read(~/.ssh/**)" in sw.DENIED

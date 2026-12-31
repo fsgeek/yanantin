@@ -62,7 +62,22 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 }
 foreach ($p in $Git, $Gpg, $Tar) { if (-not (Test-Path $p)) { Fail "missing $p" } }
 
+# Refuse before changing anything (revision 3: this check used to come after the mutations).
+if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) -and -not $ReplaceTask) {
+    Fail "task $TaskName exists; rerun with -ReplaceTask to replace it"
+}
+
+# Every git call: no replacement objects (they could substitute another commit or tree for the signed one), and
+# this one repo marked safe despite being owned by the unelevated user.
+$env:GIT_NO_REPLACE_OBJECTS = '1'
+function Invoke-Git { & $Git --no-replace-objects -C $Repo -c "safe.directory=$($Repo -replace '\\','/')" @args }
+
 function Test-Reparse($path) { (Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint }
+
+# Access-mask bits that let a holder change a file or directory, or its security: FILE_WRITE_DATA/ADD_FILE 0x2,
+# FILE_APPEND_DATA/ADD_SUBDIRECTORY 0x4, FILE_WRITE_EA 0x10, FILE_DELETE_CHILD 0x40, FILE_WRITE_ATTRIBUTES 0x100,
+# DELETE 0x10000, WRITE_DAC 0x40000, WRITE_OWNER 0x80000, GENERIC_ALL 0x10000000, GENERIC_WRITE 0x40000000.
+$WriteMask = 0x500D0156
 
 # An exact, protected ACL: inheritance from above removed; only the given (identity, rights) pairs; owner Administrators.
 function Set-ExactAcl($path, $rules) {
@@ -77,26 +92,32 @@ function Set-ExactAcl($path, $rules) {
     Set-Acl -LiteralPath $path -AclObject $acl
 }
 
-# True if anyone other than Administrators/SYSTEM can write, or the owner isn't Administrators/SYSTEM.
+# A problem string if the owner isn't Administrators/SYSTEM, or any allow entry for anyone else carries a write
+# bit, judged on the numeric access mask, never on how the rights happen to be spelled.
 function Get-AclProblem($path) {
     $acl = Get-Acl -LiteralPath $path
-    $owner = (New-Object Security.Principal.NTAccount $acl.Owner).Translate([Security.Principal.SecurityIdentifier])
-    if ($owner -ne $Admins -and $owner -ne $System) { return "owner is $($acl.Owner)" }
-    $write = 'Write|Modify|FullControl|Delete|ChangePermissions|TakeOwnership|AppendData|CreateFiles|CreateDirectories'
-    foreach ($a in $acl.Access) {
-        if ($a.AccessControlType -ne 'Allow') { continue }
-        $sid = $a.IdentityReference.Translate([Security.Principal.SecurityIdentifier])
-        if ($sid -eq $Admins -or $sid -eq $System) { continue }
-        if ("$($a.FileSystemRights)" -match $write) { return "$($a.IdentityReference) has $($a.FileSystemRights)" }
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
+    if ($owner -ne $Admins -and $owner -ne $System) { return "owner is $owner" }
+    foreach ($a in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($a.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        if ($a.IdentityReference -eq $Admins -or $a.IdentityReference -eq $System) { continue }
+        $mask = [int64]([int]$a.FileSystemRights) -band 0xFFFFFFFFL   # 0xFFFFFFFF alone is -1 in PowerShell
+        if ($mask -band $WriteMask) { return ("{0} has mask 0x{1:X8}" -f $a.IdentityReference, $mask) }
     }
     return $null
 }
 
-# 1. The commit is signed by yanantin's key.
-$status = & $Git -C $Repo -c "safe.directory=$($Repo -replace '\\','/')" -c "gpg.program=$($Gpg -replace '\\','/')" verify-commit --raw $Commit 2>&1
-$valid = $status | Where-Object { "$_" -match '^\[GNUPG:\] VALIDSIG ' } | Select-Object -First 1
-if (-not $valid) { Fail "commit $Commit has no valid signature" }
-$primary = ("$valid" -split ' ')[-1]
+# 1. The commit is signed by yanantin's key: exit status 0, GOODSIG and VALIDSIG with the pinned primary
+#    fingerprint, and none of the failure statuses.
+$status = @(Invoke-Git -c "gpg.program=$($Gpg -replace '\\','/')" verify-commit --raw $Commit 2>&1 | ForEach-Object { "$_" })
+$verifyExit = $LASTEXITCODE
+if ($verifyExit -ne 0) { Fail "verify-commit exited $verifyExit for $Commit" }
+$failures = $status | Where-Object { $_ -match '^\[GNUPG:\] (BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|NO_PUBKEY) ' }
+if ($failures) { Fail ("signature failure statuses: " + ($failures -join '; ')) }
+if (-not ($status | Where-Object { $_ -match '^\[GNUPG:\] GOODSIG ' })) { Fail "no GOODSIG for $Commit" }
+$valid = @($status | Where-Object { $_ -match '^\[GNUPG:\] VALIDSIG ' })
+if ($valid.Count -ne 1) { Fail "expected exactly one VALIDSIG, got $($valid.Count)" }
+$primary = ($valid[0] -split ' ')[-1]
 if ($primary -ne $SignerFpr) { Fail "commit $Commit is signed by $primary, not $SignerFpr" }
 "1. signature: $Commit signed by $SignerFpr"
 
@@ -112,10 +133,34 @@ $build = Join-Path $BuildRoot $Commit
 if (Test-Path $build) { Remove-Item -Recurse -Force -LiteralPath $build }
 New-Item -ItemType Directory -Force $build | Out-Null
 $archive = Join-Path $build 'src.tar'
-& $Git -C $Repo -c "safe.directory=$($Repo -replace '\\','/')" archive --format=tar -o $archive $Commit collectors/usn
+Invoke-Git archive --format=tar -o $archive $Commit collectors/usn
 if ($LASTEXITCODE -ne 0) { Fail "git archive failed ($LASTEXITCODE)" }
 & $Tar -x -f $archive -C $build
 if ($LASTEXITCODE -ne 0) { Fail "tar failed ($LASTEXITCODE)" }
+Remove-Item -LiteralPath $archive
+
+# The export must be exactly the signed tree. git archive also honours $GIT_DIR/info/attributes (local, unsigned,
+# user-writable): export-ignore or export-subst there could change what is exported. So hash every extracted file
+# and compare with the signed tree's blob list, refusing any symlink, submodule, extra or missing file.
+$expected = @{}
+$lsTree = (Invoke-Git ls-tree -r -z --full-tree $Commit -- collectors/usn) -join "`n"
+if ($LASTEXITCODE -ne 0) { Fail "git ls-tree failed ($LASTEXITCODE)" }
+foreach ($entry in ($lsTree -split "`0" | Where-Object { $_ })) {
+    if ($entry -notmatch '^(\d{6}) (\w+) ([0-9a-f]{40})\t(.+)$') { Fail "unparsed ls-tree entry: $entry" }
+    if ($matches[2] -ne 'blob' -or $matches[1] -notin '100644', '100755') { Fail "refusing $($matches[1]) $($matches[2]) $($matches[4])" }
+    $expected[$matches[4]] = $matches[3]
+}
+$files = @(Get-ChildItem -LiteralPath (Join-Path $build 'collectors') -Recurse -Force -File)
+$rel = $files | ForEach-Object { $_.FullName.Substring($build.Length + 1) -replace '\\', '/' }
+$extra = $rel | Where-Object { -not $expected.ContainsKey($_) }
+$missing = $expected.Keys | Where-Object { $_ -notin $rel }
+if ($extra -or $missing) { Fail ("export differs from the signed tree; extra: $($extra -join ', '); missing: $($missing -join ', ')") }
+$hashes = @($files.FullName | & $Git hash-object --no-filters --stdin-paths)
+if ($LASTEXITCODE -ne 0 -or $hashes.Count -ne $files.Count) { Fail 'git hash-object failed' }
+for ($k = 0; $k -lt $files.Count; $k++) {
+    if ($hashes[$k] -ne $expected[$rel[$k]]) { Fail "export of $($rel[$k]) doesn't match the signed tree" }
+}
+"   export matches the signed tree ($($files.Count) files)"
 Push-Location (Join-Path $build 'collectors\usn')
 try {
     $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
@@ -147,20 +192,24 @@ foreach ($i in ($items | Select-Object -Skip 1)) {
 }
 "4. secured $Runs ($($items.Count) objects)"
 
-# 5. Verify before trusting any of it.
+# 5. Verify before trusting any of it, enumerating the tree afresh (not reusing the list step 4 changed, so
+#    anything created meanwhile is checked too).
+$now = @(Get-Item -LiteralPath $Runs -Force) + @(Get-ChildItem -LiteralPath $Runs -Recurse -Force)
 $bad = @()
-foreach ($path in @($DstDir, $Dst) + ($items | ForEach-Object FullName)) {
+foreach ($i in $now) {
+    if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { $bad += "$($i.FullName): reparse point" }
+}
+foreach ($path in @($DstDir, $Dst) + ($now | ForEach-Object FullName)) {
     $p = Get-AclProblem $path; if ($p) { $bad += "${path}: $p" }
 }
-foreach ($i in ($items | Select-Object -Skip 1)) {
-    if ((Get-Acl -LiteralPath $i.FullName).Access | Where-Object { -not $_.IsInherited }) { $bad += "$($i.FullName): has explicit entries" }
+foreach ($i in ($now | Select-Object -Skip 1)) {
+    $explicit = (Get-Acl -LiteralPath $i.FullName).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])
+    if ($explicit.Count -gt 0) { $bad += "$($i.FullName): has explicit entries" }
 }
 if ($bad) { Fail ("verification failed:`n  " + ($bad -join "`n  ")) }
-"5. verified: owner and ACL of the binary and all $($items.Count) output objects"
+"5. verified: owner and ACL of the binary and all $($now.Count) output objects (enumerated afresh)"
 
-# 6. The task.
-$existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($existing -and -not $ReplaceTask) { Fail "task $TaskName exists; rerun with -ReplaceTask to replace it" }
+# 6. The task (the name collision was checked before any change).
 $action    = New-ScheduledTaskAction -Execute $Dst -Argument '--volume C:'
 $trigger   = New-ScheduledTaskTrigger -Daily -At 3am
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest

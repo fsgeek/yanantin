@@ -1,10 +1,12 @@
 # USN Journal collector: the file contract
 
-Status: **draft 5, 2026-12-12**, by the Windows seat, written to the steward's answers of the same day
-(`docs/requests/2026-12-12-to-windows-seat-privileged-small.md`,
-`docs/requests/2026-12-12-to-windows-seat-identity-is-the-file-reference.md`). Draft 5 adds the service and changes
-the file format, so the schemas move to `/2`. **The collector still implements draft 4** (`/1`, one-shot, plain
-JSONL) until the service is built; the draft-5 parts are marked **(draft 5)**. This file is the only shared
+Status: **draft 6, 2026-12-31**, by the Windows seat (second instance), written to the steward's 12-15 and 12-16
+letters (`docs/requests/2026-12-15-to-windows-seat-service-zstd-and-a-quieter-volume.md`,
+`docs/requests/2026-12-16-to-windows-seat-answers-and-a-handoff.md`). Draft 5 (2026-12-12) added the service; draft
+6 replaces its gzip with zstd, takes the root off C:, chains runs to their predecessors, adds the inventory snapshot,
+and states the crash, backpressure and synthetic-twin rules. Draft 5's `/2` schemas never shipped, so `/2` is
+defined here. **The collector still implements draft 4** (`/1`, one-shot, plain JSONL) until the service is built;
+parts new since draft 4 are marked **(draft 5)** or **(draft 6)**. This file is the only shared
 truth between the Rust collector (this directory) and the Python side of yanantin (the recorder that lands runs into
 arango-objects, and the synthetic twin). Codex writes tests from this file, not from the code. A change here is a
 version bump of `schema`.
@@ -23,12 +25,17 @@ Points marked **verified** were checked there (a 1 GB VHDX, Windows 11 build 263
    exits non-zero. There is no mock, simulated or fallback data path, and `FSCTL_ENUM_USN_DATA` (an MFT snapshot) is
    never presented as journal history.
 4. **The collector does not change what it observes.** Volumes are opened `GENERIC_READ` only. No
-   `FSCTL_CREATE_USN_JOURNAL`, `FSCTL_DELETE_USN_JOURNAL` or resize. Nothing is written to an observed volume unless
-   the run directory itself is on it (the default, `C:\yanantin-runs\usn\`, is; its own writes then appear in the
-   journal, which is honest and is not filtered).
-5. **Append-only.** A run directory is written once. Resume state is read from the previous run's manifest; there is
-   no mutable state file. A run whose `run_id` directory already exists (a second start within the same second)
-   does not touch it: it exits `5`.
+   `FSCTL_CREATE_USN_JOURNAL`, `FSCTL_DELETE_USN_JOURNAL` or resize. **(draft 6)** Nothing is written to an observed
+   volume except the collector's own output under its configured root. If the root is on an observed volume, its
+   writes appear in that volume's journal and are recorded like any others: never filtered. The recorder tags them
+   `self_generated`, using the root each manifest names.
+5. **Append-only; nothing is ever rewritten.** A run directory is written once. **(draft 6)** No file the collector
+   wrote is ever rewritten, renamed or deleted by it, including after a crash. There is no state file updated in
+   place. Where to resume is always derived from the chain of complete runs (below), never read from a "current
+   position". The one mutable thing is `collector.lock`, which is only held open and never read for state. A
+   mutable restart block would need its own crash-safe update scheme, and on NTFS every rewrite of it would also
+   add records to the journal being observed. A run whose `run_id` directory already exists (a second start within
+   the same second) does not touch it: it exits `5`.
 6. **Identity is the file reference, never the name.** **(draft 5)** An object is `(volume serial, file reference
    number)`, where the file reference includes its sequence number (MFT record numbers are reused; the sequence
    tells the uses apart). A name is an attribute observed at a time. In a replace-rename (`rename x y` when `y`
@@ -50,14 +57,21 @@ Points marked **verified** were checked there (a 1 GB VHDX, Windows 11 build 263
 <root>/<volume_key>/<run_id>/manifest.json    written last; its absence means the run is incomplete
 ```
 
-**(draft 5)** `records.jsonl` becomes `records.jsonl.gz`: the same lines, gzip-compressed as a single member. gzip is
-chosen because both sides read it with nothing extra (Python's standard library; a pure-Rust encoder), and because
-this JSON compresses well. The first run on C: produced JSONL 9.2 times the size of the journal it recorded, about
-30 to 40 GiB a day raw. And `<root>/<volume_key>/collector.lock`: held exclusively, open, by a running collector
-(one-shot or service) for that volume. It holds no state and is never read for resume; it exists so that two
-collectors can't read the same range at once.
+**(draft 6)** `records.jsonl` becomes `records.jsonl.zst`: the same lines, as a single zstd frame, written in large
+buffered appends (at least 1 MiB at a time) so each run costs few journal records on the volume that holds it.
+zstd, not draft 5's gzip, because the Python side runs 3.14, whose standard library has it (`compression.zstd`), so
+the recorder needs no new dependency, and because it compresses this JSON better and faster. The first run on C:
+produced JSONL 9.2 times the size of the journal it recorded. And `<root>/<volume_key>/collector.lock`: held
+exclusively, open, by a running collector (one-shot or service) for that volume. It holds no state and is never read
+for resume; it exists so that two collectors can't read the same range at once.
 
-- `<root>` defaults to `C:\yanantin-runs\usn` (WSL: `/mnt/c/yanantin-runs/usn`).
+- **(draft 6)** `<root>` has **no compiled default.** It is given at install (`--root`) and named in every manifest
+  as `output_root`, together with `output_volume_key`, the `volume_key` of the volume holding it. Draft 5's default,
+  `C:\yanantin-runs\usn`, put a few GiB a day of writes on C:. Each segment write adds journal records that use up
+  C:'s journal and that the collector then records again. The root should be on a volume that is quiet or not
+  observed. Which one is the installer's choice (Tony's, 2026-12-31: undecided; F: holds VHDX files rewritten in
+  place, and D: is spinning disk with room). Runs already written under `C:\yanantin-runs\usn` stay where they are
+  and remain valid: `output_root` is absent from `/1` manifests, which the recorder reads as that path.
 - `volume_key` = `ntfs-<volume serial number, 16 hex digits, lowercase>`. Drive letters move; the serial is what
   NTFS stamps on the volume: the 64-bit `VolumeSerialNumber` from `FSCTL_GET_NTFS_VOLUME_DATA`, not the 32-bit
   one `GetVolumeInformationW` returns (**verified**: equals `fsutil fsinfo ntfsinfo`'s "NTFS Volume Serial Number").
@@ -80,10 +94,31 @@ There is one unit, the **run**, and two ways of producing runs.
   manifest; the next start resumes from the last complete run and reads that range again. That's allowed, because
   continuity is judged between complete runs. Downtime is covered by the normal rules: if the journal wrapped while
   the service was down, the next run's `forgotten_window` (`wrapped`) says how much was lost.
+- **(draft 6) After a crash: a run counts only once sealed.** A run directory without a complete manifest is an
+  **abandoned run**. It is left exactly as it is (rule 5): not deleted, not renamed, not trusted. The next run lists
+  it in `skipped_runs` (why: `no manifest`, or which check failed). The recorder never lands it, and anyone reading
+  the disk later can see what happened. Its records are not lost: the journal still holds them (unless it wrapped,
+  which a `forgotten_window` then says), and the next run reads that range again from the last complete run's
+  `next_usn`. Adapted from a no-force log, where recovery trusts only the last contiguous valid block and treats
+  everything after it as never written, however much of it reached the disk (Tony, from Episode).
+- **(draft 6) Backpressure is the one place the collector decides.** If the output can't be written (the root's
+  volume is full, the write fails), the collector stops reading. It does not drop records, buffer without limit or
+  skip ahead. It writes a `read_error` with stage `write` and the USN it stopped at, seals the run with `outcome:
+  error` if it still can, and exits `5` (a service retries after a delay, starting a new run from the last complete
+  one). The journal is the buffer meanwhile. If it wraps before space returns, the next run's `forgotten_window`
+  says exactly what the outage cost. So the decision is recorded, never buried in a heuristic.
 - **Privilege.** The service is privileged and kept small (steward, 2026-12-12). It runs only the journal reader,
   with volume handles opened `GENERIC_READ`, no FSCTL that changes anything, no network, no name lookups by file
   id. It writes runs and stops. It's a built `.exe` installed in an admin-only directory. Landing, joining and name
-  resolution all happen unprivileged on the yanantin side.
+  resolution all happen unprivileged on the yanantin side. **(draft 6)** No database credentials exist on Windows.
+  The recorder runs on the database host, and the sealed runs are the joint between them (steward, 12-16).
+- **(draft 6) The privileged part can be a handle broker.** **Verified** 2026-12-31 on C:
+  (`experiments/usn-handle-probe/RESULT.md`): a `\\.\C:` handle opened `GENERIC_READ` by an elevated process and
+  passed with `DuplicateHandle` to an unelevated one keeps the full privileged read, names included. NTFS checks
+  the privilege when the handle is opened, not on each `FSCTL_READ_USN_JOURNAL`. So the service may be split into
+  a broker that opens each observed volume and hands the handle over, and a collector that runs unprivileged. If
+  it is, the broker is the only code needing admin, and the contract's files don't change. One build and one
+  volume: re-verify on another build, or on a volume other than C:, before relying on it there.
 - **Unprivileged mode: reserved, not built.** `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL` works unelevated (through a
   handle on the root directory) and withholds every file name, but **omits no records** (**verified** 2026-12-12 on
   C:: `testvol/omission-probe.ps1` then `omission-compare.py`. 284,251 records were identical in USN, file
@@ -112,7 +147,7 @@ There is one unit, the **run**, and two ways of producing runs.
 
 ## Records (`records.jsonl`)
 
-Every line has `schema` (`"yanantin.usn/1"`; `/2` in draft 5), `kind`, `run_id`, `volume_key` and `seq` (0-based line number in
+Every line has `schema` (`"yanantin.usn/1"`; `/2` from draft 6), `kind`, `run_id`, `volume_key` and `seq` (0-based line number in
 this file, a number). The kinds, in the order a run writes them:
 
 ### `run_start` (exactly one, first line)
@@ -205,7 +240,7 @@ Common to all versions: `record_length`, `major_version`, `minor_version` (numbe
 
 | field | meaning |
 |---|---|
-| `stage` | `open`, `query`, `read`, or `parse` |
+| `stage` | `open`, `query`, `read`, `parse`, or **(draft 6)** `write` (the output failed; `at_usn` is the first USN not written) |
 | `win32_error` | number, or `null` for `parse` |
 | `message` | the system's text for it, or the parser's |
 | `at_usn` | decimal string, or `null` |
@@ -236,14 +271,25 @@ nor the exit code.
 
 Written last, after `records.jsonl` is closed and flushed. One JSON object:
 
-`schema` (`"yanantin.usn.manifest/1"`; `/2` in draft 5), `run_id`, `volume_key`, `collector_version`, `started_utc`,
+`schema` (`"yanantin.usn.manifest/1"`; `/2` from draft 6), `run_id`, `volume_key`, `collector_version`, `started_utc`,
 `finished_utc`, `outcome`, `journal_id`, `start_usn`, `next_usn` (decimal strings, `null` if the journal
 could not be queried), `last_record_timestamp_utc`, `counts` (an object of numbers per `kind`; a kind with
-no lines is omitted. Plus `usn_record_by_major_version`, always present, keyed by major version as a string), `records` (`{path: "records.jsonl", lines, bytes, sha256}`). **(draft 5)** `{path: "records.jsonl.gz", lines,
-bytes, sha256, stored_bytes, stored_sha256}`: `lines`, `bytes` and `sha256` describe the uncompressed JSONL (what a
-reader sees after decompression), and `stored_bytes` and `stored_sha256` describe the file on disk. Both must match
-for the run to be complete. Also `mode` (`one-shot` or `service`) and, for a service run, `ended_by` (`rotate_bytes`,
-`rotate_seconds`, or `stop`).
+no lines is omitted. Plus `usn_record_by_major_version`, always present, keyed by major version as a string), `records` (`{path: "records.jsonl", lines, bytes, sha256}`). **(draft 6)** `{path: "records.jsonl.zst", lines,
+bytes, sha256, stored_bytes, stored_sha256}`: `stored_bytes` and `stored_sha256` describe the compressed file
+exactly as written (the steward's choice: the hash is over what's on disk), and `lines`, `bytes` and `sha256`
+describe the JSONL a reader sees after decompression. Both must match for the run to be complete. Also `mode`
+(`one-shot`, `service` or **(draft 6)** `inventory`) and, for a service run, `ended_by` (`rotate_bytes`,
+`rotate_seconds`, `stop`, or **(draft 6)** `write_error`).
+
+**(draft 6) Where the run sits, so any one run describes itself** (each block of a circular log recorded its own
+lookback window, so recovery needed no separate restart area that could be lost: Tony, from Episode):
+
+| field | meaning |
+|---|---|
+| `output_root`, `output_volume_key` | where this run was written, and that volume's key (for `self_generated`) |
+| `predecessor` | `{run_id, next_usn, journal_id, manifest_sha256}` of the complete run this one resumed from (its `resume_from`, plus the sha256 of that run's `manifest.json` bytes), or `null` for the first run |
+| `journal_first_usn` | the journal's `first_usn` when this run started: where the journal's readable history began, so a later reader can tell whether a hole was punched before this run without the journal itself |
+| `abandoned_since_predecessor` | `run_id`s of the abandoned runs between the predecessor and this one (from `skipped_runs`), or `[]` |
 
 A run is **complete** when `manifest.json` exists, parses, its `records.sha256`, `lines` and `bytes` match the file,
 and `outcome` is `complete`. Parse errors alone leave `outcome` `complete` (exit `2`): the unparsed bytes are kept
@@ -257,6 +303,69 @@ For consecutive complete runs A then B on the same volume: either B's first `usn
 `next_usn` and B's `start_usn` = A's `next_usn`, or B contains a `forgotten_window` whose `from_usn` = A's
 `next_usn`. If A and B share a journal id, no `usn` appears in both. (USNs restart in a recreated journal, so
 across a `journal_recreated` window a number can recur; it names a different record.)
+
+**(draft 6) The chain.** B's `predecessor` names A: its `run_id`, `next_usn` and journal id, and the sha256 of A's
+manifest bytes. Walking from the newest complete run back through `predecessor` links visits every complete run of
+the volume exactly once. A link that names a missing run, or whose `manifest_sha256` doesn't match, is a broken
+chain: the recorder stops landing at that point and reports it, rather than guessing. **Recovery** is finding the
+newest complete run whose chain holds and resuming from its `next_usn`. Everything newer that isn't complete is
+abandoned (above). Find it by scanning back from the newest `run_id` until a run is complete, usually one or two
+steps. This is not a binary search: completeness isn't monotonic across runs (a crash leaves an abandoned run
+between complete ones), unlike the sequence numbers around a circular log that make that log's head
+binary-searchable.
+
+## Inventory snapshot (draft 6)
+
+A journal only records changes from when it started. Bringing a volume's existing files into the index (D:'s
+3.2 TB, for one) needs an **inventory**: one enumeration of the volume's MFT through `FSCTL_ENUM_USN_DATA`, which
+returns a record for every file and directory, giving its file reference, parent reference, name, attributes and
+the USN of its last change. Rule 3 still holds: an inventory is never journal history. So it is its own mode, with
+its own directory and its own record kind:
+
+```
+<root>/<volume_key>/inventory-<run_id>/records.jsonl.zst
+<root>/<volume_key>/inventory-<run_id>/manifest.json    (mode "inventory"; written last)
+```
+
+- Lines: `inventory_start` (first), `mft_entry` (zero or more), `read_error` (as above), `inventory_end` (last).
+  `mft_entry` has exactly the `usn_record` fields, decoded the same way, plus `observed_as: "snapshot"`. Its `usn`
+  is the file's last-change USN as the MFT holds it, and its `reason` is whatever the enumeration returns (**verify**
+  what NTFS puts there). Neither describes an event that happened during the inventory.
+- **A snapshot is not atomic.** The volume changes while it's enumerated, so `inventory_start` and `inventory_end`
+  each carry the journal query (`journal`, as in `run_start`). The consistent picture is the snapshot plus the
+  journal runs covering `[start next_usn, end next_usn)`. The recorder applies those over the snapshot, and draft 6
+  requires the journal to be collected across that interval. An inventory taken while no journal exists
+  (`journal_absent`) is still written, with `journal: null`, and says it can't be made consistent.
+- An inventory is **never** a `resume_from` or a `predecessor`, and never enters continuity. Journal runs and
+  inventories are separate chains. An inventory's manifest has no `predecessor`, but it has `output_root` and
+  `output_volume_key`.
+- The enumeration needs the same privileged volume handle as the journal read, and is read-only (rule 4).
+- What an inventory is for is decided at install, not by the collector: once per volume, or again after a
+  `journal_recreated` or long `wrapped` window, to re-anchor. The collector only does what it's told, and says so in
+  the manifest.
+
+## The synthetic twin (draft 6)
+
+The synthetic twin produces runs and inventories in exactly this contract, under its own provider id (rule 3:
+synthetic records never come from the production path). The recorder and everything downstream run on it
+unchanged, and because it holds no one's files, it can be shared. Its shapes come from a calibration file, never
+from real data (`docs/design-synthetic-twin-parameterized.md`). Beyond ordinary activity, it must be able to
+produce at least these cases, each with its expected result recorded alongside:
+
+- **Journal end.** A journal starting 64 KiB below `max_usn` that runs off the end and is recreated, giving a new
+  journal id and USNs starting over. Expected: a `journal_recreated` window, nothing lost silently, and no `usn`
+  compared across the two journals. (C:'s `max_usn` is `0x00000fffffff0000`, 16 TiB minus 64 KiB; test from just
+  below it, as Tony tested Episode's log from 64 KB before overflow.)
+- **Wrap.** Purged history between runs, and mid-run (`ERROR_JOURNAL_ENTRY_DELETED`), including the silent skip of
+  a read at USN 0. Expected: `wrapped` windows exactly as specified.
+- **Crash.** The writer killed at random points inside a run, then restarted. Expected: the abandoned run left
+  untouched and listed in `skipped_runs`, and the complete runs together holding every USN exactly once.
+- **Broken chain.** A missing run, and a manifest whose bytes don't match its successor's `manifest_sha256`.
+  Expected: the recorder stops at the break and reports it.
+- **Backpressure.** The output volume filling mid-run. Expected: a `write` `read_error`, no dropped records, and a
+  `wrapped` window on resume only if the journal was purged while waiting.
+- **Inventory under change.** An enumeration interleaved with journal records. Expected: the snapshot plus the
+  bracketing journal runs give the final state.
 
 ## Exit codes
 

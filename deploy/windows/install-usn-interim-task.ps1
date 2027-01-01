@@ -1,85 +1,146 @@
 # Install the interim daily USN collection for C: (until the draft-6 service exists).
 #
-#   sudo pwsh -File deploy\windows\install-usn-interim-task.ps1 -Commit <full commit id> [-ReplaceTask]
+#   sudo pwsh -NoProfile -File deploy\windows\install-usn-interim-task.ps1 -Commit <full commit id> [-ReplaceTask]
 #
-# Revision 2, 2026-12-31, by the Windows seat, after a review by GPT-6.3 (Astra) found that revision 1 promoted a
-# binary that CodexSandboxUsers could modify, and left the output tree owned by the user (an owner can always
-# rewrite its DACL). Read this file immediately before running it elevated: it lives in a tree your account can
-# edit, so your reading it is what makes it trusted.
+# Revision 4, 2026-12-31, by the Windows seat. History: revision 1 promoted a binary the sandbox could modify and left
+# the output tree user-owned (GPT-6.3 "Astra", review 1). Revision 2 built from a signed commit (Astra, review 2:
+# exit status, ordering, masks, replacement objects; she approved revision 3 in review 3). Revision 4 answers the
+# steward's HIGH finding: revision 3 ran elevated git against the user-writable clone, whose .git/config and
+# info/attributes can name commands (filter drivers, core.fsmonitor) that git runs, as administrator, before any check
+# here could see them. Revision 4 fixes the whole class: nothing elevated reads configuration a user can write.
+# Read this file immediately before running it elevated: it lives in a tree your account can edit.
 #
-# What it does, failing closed at each step:
-#   1. Verifies that -Commit is signed by yanantin's key (pinned fingerprint below), using the admin-only git and
-#      Gpg4win binaries.
-#   2. Exports that commit's collectors/usn from git's object store (content-addressed, the tree the signature
-#      covers) into a new admin-only build folder, and builds it there with --locked. The clone's own files and its
-#      target/ folder are never used.
-#   3. Installs the build into C:\Program Files\yanantin\, owned by Administrators with an exact ACL (Users may only
-#      read and run), and appends commit + sha256 to install-log.txt there.
-#   4. Secures C:\yanantin-runs: refuses if anything in it is a reparse point; sets owner Administrators on every
-#      object; root gets an exact, protected ACL (Administrators, SYSTEM: full; TonyMason: read; nobody else);
-#      every child is reset to inherit only. Existing runs are kept, so continuity holds.
-#   5. Verifies owner and ACL of the binary and every object under C:\yanantin-runs, and stops if anything differs.
-#   6. Only then registers the daily 03:00 task as SYSTEM. If a task with this name exists, it stops unless
-#      -ReplaceTask is given.
+# WHAT AN ELEVATED RUN CAN AND CANNOT SEE
+#   PowerShell profile          not loaded: -NoProfile is required (checked).
+#   PowerShell modules          system folders only ($PSHOME\Modules and Windows PowerShell's); PSModulePath reset first.
+#   Environment                 every GIT_*, CARGO_*, RUSTC*, RUSTFLAGS, RUSTUP_*, GNUPGHOME variable cleared; PATH set.
+#   The clone's .git/config,    never read. git runs against a fresh bare repo inside the admin-only install folder,
+#     info/attributes, hooks    with the clone's objects attached read-only as an alternate object store.
+#   Global/system git config    off: GIT_CONFIG_GLOBAL=NUL, GIT_CONFIG_SYSTEM=NUL, GIT_CONFIG_NOSYSTEM=1,
+#                               GIT_ATTR_NOSYSTEM=1, core.attributesFile=NUL, --no-replace-objects.
+#   Your gpg keyring, gpg.conf  never read. The public key is embedded below (part of the reviewed bytes), imported
+#                               into a fresh gpg home with --no-options, and the commit signature is checked there.
+#   The clone's object store    read, as data: every object is content-addressed, the commit is signature-checked, and
+#                               the export is re-hashed file by file against the signed tree.
+#   RESIDUAL: the Rust toolchain and crate cache (%USERPROFILE%\.rustup, .cargo, including .cargo\config.toml), which
+#   the build runs. CodexSandboxUsers can't write them (checked 2026-12-31); your account can, and so can anything
+#   running as you, including Claude Code. Also: git object ids are SHA-1, and git parses the clone's packfiles. A
+#   signed release built outside your profile removes these links; it's planned for the service.
 #
-# Residual trust (stated, not hidden): the build uses the Rust toolchain and crate cache under %USERPROFILE%
-# (~\.rustup, ~\.cargo), and the signature check uses your gpg keyring. CodexSandboxUsers can't write those (checked
-# 2026-12-31), but anything running as TonyMason can, including Claude Code sessions. Git object ids are SHA-1. A
-# signed release built elsewhere would remove these links; it's planned for the service.
+# KEY EXPIRY: the embedded key expires 2027-02-09. After that, verification reports EXPKEYSIG and this script refuses.
+# Renew the key (and re-embed it here, with a new review) before then.
 #
-# Removal / partial-failure recovery (each step is idempotent; rerunning after fixing a failure is safe):
-#   Unregister-ScheduledTask -TaskName 'yanantin-usn-C' -Confirm:$false
-#   Remove-Item -Recurse 'C:\Program Files\yanantin'
-#   The output tree's new owner and ACL are left in place deliberately (they only remove write access). To return
-#   it to your ownership: icacls C:\yanantin-runs /setowner TonyMason /T ; icacls C:\yanantin-runs /reset /T
+# Steps, failing closed: 0 hygiene; 1 refuse a task-name collision; 2 secure the install folder; 3 verify the
+# commit's signature; 4 export and re-hash; 5 build; 6 install; 7 secure the output tree (no reparse points, single
+# hard links); 8 verify everything afresh; 9 register the task. The work folder is deleted at the end either way.
+#
+# Removal: Unregister-ScheduledTask -TaskName 'yanantin-usn-C' -Confirm:$false ; Remove-Item -Recurse 'C:\Program Files\yanantin'
+# After a failure, nothing past the failing step ran. Steps 2 and 7 change security; rerunning redoes them. The
+# output tree's Administrators ownership is left in place deliberately. To return it to your ownership:
+#   icacls C:\yanantin-runs /setowner TonyMason /T ; icacls C:\yanantin-runs /reset /T
 param(
     [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{40}$')] [string] $Commit,
     [switch] $ReplaceTask
 )
 $ErrorActionPreference = 'Stop'
 
+# ---- 0. Hygiene, before anything else ------------------------------------------------------------------------------
+$env:PSModulePath = "$PSHOME\Modules;$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+if (-not ([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-(NoProfile|nop)$' })) {
+    throw 'install-usn-interim-task: run with pwsh -NoProfile (a profile would run, elevated, before this script)'
+}
+Get-ChildItem env: | Where-Object { $_.Name -match '^(GIT_|CARGO_|RUSTC|RUSTFLAGS|RUSTUP_|GNUPGHOME$)' } |
+    ForEach-Object { Remove-Item -LiteralPath "env:$($_.Name)" }
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:SystemRoot\System32;$env:SystemRoot"
+
 $SignerFpr = '1E416B1FB63AF88179EE0F38D0CAB9659C950893'   # Yanantin AI (Claude Opus); primary key
-$Git       = 'C:\Program Files\Git\cmd\git.exe'
-$Gpg       = 'C:\Program Files\GnuPG\bin\gpg.exe'
-$Tar       = "$env:SystemRoot\System32\tar.exe"
-$Repo      = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$DstDir    = 'C:\Program Files\yanantin'
-$BuildRoot = Join-Path $DstDir 'build'
-$Dst       = Join-Path $DstDir 'yanantin-usn.exe'
-$Runs      = 'C:\yanantin-runs'
-$Reader    = "$env:COMPUTERNAME\TonyMason"
-$TaskName  = 'yanantin-usn-C'
+$SignerKey = @'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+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
+=M5Du
+-----END PGP PUBLIC KEY BLOCK-----
+'@
+
+$Git      = 'C:\Program Files\Git\cmd\git.exe'
+$Gpg      = 'C:\Program Files\GnuPG\bin\gpg.exe'
+$Tar      = "$env:SystemRoot\System32\tar.exe"
+$Fsutil   = "$env:SystemRoot\System32\fsutil.exe"
+$Cargo    = "$env:USERPROFILE\.cargo\bin\cargo.exe"
+$Repo     = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$Objects  = Join-Path $Repo '.git\objects'
+$DstDir   = 'C:\Program Files\yanantin'
+$Dst      = Join-Path $DstDir 'yanantin-usn.exe'
+$Runs     = 'C:\yanantin-runs'
+$Reader   = "$env:COMPUTERNAME\TonyMason"
+$TaskName = 'yanantin-usn-C'
 
 $Admins = New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'
 $System = New-Object Security.Principal.SecurityIdentifier 'S-1-5-18'
 $Users  = New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545'
 $ReaderSid = (New-Object Security.Principal.NTAccount $Reader).Translate([Security.Principal.SecurityIdentifier])
 
-function Fail($msg) { throw "install-usn-interim-task: $msg" }
-
-if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Fail 'run elevated (sudo pwsh -File ...)'
-}
-foreach ($p in $Git, $Gpg, $Tar) { if (-not (Test-Path $p)) { Fail "missing $p" } }
-
-# Refuse before changing anything (revision 3: this check used to come after the mutations).
-if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) -and -not $ReplaceTask) {
-    Fail "task $TaskName exists; rerun with -ReplaceTask to replace it"
-}
-
-# Every git call: no replacement objects (they could substitute another commit or tree for the signed one), and
-# this one repo marked safe despite being owned by the unelevated user.
-$env:GIT_NO_REPLACE_OBJECTS = '1'
-function Invoke-Git { & $Git --no-replace-objects -C $Repo -c "safe.directory=$($Repo -replace '\\','/')" @args }
-
-function Test-Reparse($path) { (Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint }
-
-# Access-mask bits that let a holder change a file or directory, or its security: FILE_WRITE_DATA/ADD_FILE 0x2,
+# Access-mask bits that let a holder change a file or directory or its security: FILE_WRITE_DATA/ADD_FILE 0x2,
 # FILE_APPEND_DATA/ADD_SUBDIRECTORY 0x4, FILE_WRITE_EA 0x10, FILE_DELETE_CHILD 0x40, FILE_WRITE_ATTRIBUTES 0x100,
 # DELETE 0x10000, WRITE_DAC 0x40000, WRITE_OWNER 0x80000, GENERIC_ALL 0x10000000, GENERIC_WRITE 0x40000000.
 $WriteMask = 0x500D0156
 
-# An exact, protected ACL: inheritance from above removed; only the given (identity, rights) pairs; owner Administrators.
+function Fail($msg) { throw "install-usn-interim-task: $msg" }
+
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Fail 'run elevated (sudo pwsh -NoProfile -File ...)'
+}
+foreach ($p in $Git, $Gpg, $Tar, $Fsutil, $Cargo, $Objects) { if (-not (Test-Path -LiteralPath $p)) { Fail "missing $p" } }
+
+function Test-Reparse($path) { (Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint }
+
 function Set-ExactAcl($path, $rules) {
     $isDir = (Get-Item -LiteralPath $path -Force).PSIsContainer
     $acl = if ($isDir) { New-Object Security.AccessControl.DirectorySecurity } else { New-Object Security.AccessControl.FileSecurity }
@@ -92,8 +153,8 @@ function Set-ExactAcl($path, $rules) {
     Set-Acl -LiteralPath $path -AclObject $acl
 }
 
-# A problem string if the owner isn't Administrators/SYSTEM, or any allow entry for anyone else carries a write
-# bit, judged on the numeric access mask, never on how the rights happen to be spelled.
+# A problem string if the owner isn't Administrators/SYSTEM, or any allow entry for anyone else carries a write bit
+# (judged on the numeric mask).
 function Get-AclProblem($path) {
     $acl = Get-Acl -LiteralPath $path
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
@@ -107,82 +168,145 @@ function Get-AclProblem($path) {
     return $null
 }
 
-# 1. The commit is signed by yanantin's key: exit status 0, GOODSIG and VALIDSIG with the pinned primary
-#    fingerprint, and none of the failure statuses.
-$status = @(Invoke-Git -c "gpg.program=$($Gpg -replace '\\','/')" verify-commit --raw $Commit 2>&1 | ForEach-Object { "$_" })
-$verifyExit = $LASTEXITCODE
-if ($verifyExit -ne 0) { Fail "verify-commit exited $verifyExit for $Commit" }
-$failures = $status | Where-Object { $_ -match '^\[GNUPG:\] (BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|NO_PUBKEY) ' }
-if ($failures) { Fail ("signature failure statuses: " + ($failures -join '; ')) }
-if (-not ($status | Where-Object { $_ -match '^\[GNUPG:\] GOODSIG ' })) { Fail "no GOODSIG for $Commit" }
-$valid = @($status | Where-Object { $_ -match '^\[GNUPG:\] VALIDSIG ' })
-if ($valid.Count -ne 1) { Fail "expected exactly one VALIDSIG, got $($valid.Count)" }
-$primary = ($valid[0] -split ' ')[-1]
-if ($primary -ne $SignerFpr) { Fail "commit $Commit is signed by $primary, not $SignerFpr" }
-"1. signature: $Commit signed by $SignerFpr"
+# ---- 1. Refuse a task-name collision before changing anything ------------------------------------------------------
+# Enumerate all tasks with errors fatal, so a failed query can't look like an absent task.
+$existing = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -eq $TaskName -and $_.TaskPath -eq '\' })
+if ($existing.Count -and -not $ReplaceTask) { Fail "task $TaskName exists; rerun with -ReplaceTask to replace it" }
+"1. no task-name collision"
 
-# 2. Admin-only install folder; export and build that commit there.
-if (Test-Path $DstDir) {
+# ---- 2. The admin-only install folder, and a work folder inside it -------------------------------------------------
+if (Test-Path -LiteralPath $DstDir) {
     if (Test-Reparse $DstDir) { Fail "$DstDir is a reparse point" }
     $p = Get-AclProblem $DstDir; if ($p) { Fail "$DstDir exists and isn't admin-only: $p" }
 } else {
     New-Item -ItemType Directory $DstDir | Out-Null
 }
 Set-ExactAcl $DstDir @(@($Admins, 'FullControl'), @($System, 'FullControl'), @($Users, 'ReadAndExecute'))
-$build = Join-Path $BuildRoot $Commit
-if (Test-Path $build) { Remove-Item -Recurse -Force -LiteralPath $build }
-New-Item -ItemType Directory -Force $build | Out-Null
-$archive = Join-Path $build 'src.tar'
-Invoke-Git archive --format=tar -o $archive $Commit collectors/usn
-if ($LASTEXITCODE -ne 0) { Fail "git archive failed ($LASTEXITCODE)" }
-& $Tar -x -f $archive -C $build
-if ($LASTEXITCODE -ne 0) { Fail "tar failed ($LASTEXITCODE)" }
-Remove-Item -LiteralPath $archive
+$Work = Join-Path $DstDir ("work-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory $Work | Out-Null
+"2. install folder secured; work folder $Work"
 
-# The export must be exactly the signed tree. git archive also honours $GIT_DIR/info/attributes (local, unsigned,
-# user-writable): export-ignore or export-subst there could change what is exported. So hash every extracted file
-# and compare with the signed tree's blob list, refusing any symlink, submodule, extra or missing file.
-$expected = @{}
-$lsTree = (Invoke-Git ls-tree -r -z --full-tree $Commit -- collectors/usn) -join "`n"
-if ($LASTEXITCODE -ne 0) { Fail "git ls-tree failed ($LASTEXITCODE)" }
-foreach ($entry in ($lsTree -split "`0" | Where-Object { $_ })) {
-    if ($entry -notmatch '^(\d{6}) (\w+) ([0-9a-f]{40})\t(.+)$') { Fail "unparsed ls-tree entry: $entry" }
-    if ($matches[2] -ne 'blob' -or $matches[1] -notin '100644', '100755') { Fail "refusing $($matches[1]) $($matches[2]) $($matches[4])" }
-    $expected[$matches[4]] = $matches[3]
-}
-$files = @(Get-ChildItem -LiteralPath (Join-Path $build 'collectors') -Recurse -Force -File)
-$rel = $files | ForEach-Object { $_.FullName.Substring($build.Length + 1) -replace '\\', '/' }
-$extra = $rel | Where-Object { -not $expected.ContainsKey($_) }
-$missing = $expected.Keys | Where-Object { $_ -notin $rel }
-if ($extra -or $missing) { Fail ("export differs from the signed tree; extra: $($extra -join ', '); missing: $($missing -join ', ')") }
-$hashes = @($files.FullName | & $Git hash-object --no-filters --stdin-paths)
-if ($LASTEXITCODE -ne 0 -or $hashes.Count -ne $files.Count) { Fail 'git hash-object failed' }
-for ($k = 0; $k -lt $files.Count; $k++) {
-    if ($hashes[$k] -ne $expected[$rel[$k]]) { Fail "export of $($rel[$k]) doesn't match the signed tree" }
-}
-"   export matches the signed tree ($($files.Count) files)"
-Push-Location (Join-Path $build 'collectors\usn')
 try {
-    $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
-    if (-not (Test-Path $cargo)) { Fail "missing $cargo" }
-    & $cargo build --release --locked --target-dir (Join-Path $build 'target')
-    if ($LASTEXITCODE -ne 0) { Fail "cargo build failed ($LASTEXITCODE)" }
-} finally { Pop-Location }
-$built = Join-Path $build 'target\release\yanantin-usn.exe'
-"2. built $Commit in $build"
+    # ---- clean git: a fresh bare repo; the clone is only an alternate object store ---------------------------------
+    $Clean = Join-Path $Work 'clean.git'
+    $env:GIT_CONFIG_GLOBAL = 'NUL'; $env:GIT_CONFIG_SYSTEM = 'NUL'; $env:GIT_CONFIG_NOSYSTEM = '1'
+    $env:GIT_ATTR_NOSYSTEM = '1'; $env:GIT_NO_REPLACE_OBJECTS = '1'
+    & $Git init -q --bare '--template=' $Clean
+    if ($LASTEXITCODE -ne 0) { Fail "git init failed ($LASTEXITCODE)" }
+    $env:GIT_ALTERNATE_OBJECT_DIRECTORIES = $Objects
+    $GitBase = @('--no-replace-objects', "--git-dir=$Clean", '-c', 'core.attributesFile=NUL')
 
-# 3. Install the binary with an exact ACL; log commit and digest.
-Copy-Item -Force -LiteralPath $built -Destination $Dst
-Set-ExactAcl $Dst @(@($Admins, 'FullControl'), @($System, 'FullControl'), @($Users, 'ReadAndExecute'))
-$digest = (Get-FileHash -LiteralPath $Dst -Algorithm SHA256).Hash.ToLower()
-Add-Content -LiteralPath (Join-Path $DstDir 'install-log.txt') -Value ("{0:o} commit {1} sha256 {2}" -f (Get-Date), $Commit, $digest)
-"3. installed $Dst sha256 $digest"
+    # Run git and return its stdout as exact bytes (signatures verify only byte-exact data).
+    function Invoke-GitBytes([string[]] $GitArgs) {
+        $psi = New-Object Diagnostics.ProcessStartInfo $Git
+        foreach ($a in $GitBase + $GitArgs) { $psi.ArgumentList.Add($a) }
+        $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false; $psi.WorkingDirectory = $Work
+        $proc = [Diagnostics.Process]::Start($psi)
+        $ms = New-Object IO.MemoryStream
+        $proc.StandardOutput.BaseStream.CopyTo($ms); $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) { Fail "git $($GitArgs -join ' ') exited $($proc.ExitCode)" }
+        , $ms.ToArray()
+    }
+    # Pipeline input is forwarded to git's stdin explicitly (a function doesn't do that on its own).
+    function Invoke-Git {
+        Push-Location $Work
+        try { if ($MyInvocation.ExpectingInput) { $input | & $Git @GitBase @args } else { & $Git @GitBase @args } }
+        finally { Pop-Location }
+    }
 
-# 4. Secure the output tree, keeping its contents.
-New-Item -ItemType Directory -Force (Join-Path $Runs 'usn') | Out-Null
+    # ---- 3. The commit's signature, against the embedded key only --------------------------------------------------
+    $GpgHome = Join-Path $Work 'gnupg'
+    New-Item -ItemType Directory $GpgHome | Out-Null
+    $keyFile = Join-Path $Work 'signer.asc'
+    [IO.File]::WriteAllText($keyFile, $SignerKey)
+    & $Gpg --no-options --homedir $GpgHome --batch --quiet --import $keyFile 2>$null
+    if ($LASTEXITCODE -ne 0) { Fail "importing the embedded key failed ($LASTEXITCODE)" }
+    $pubs = @(& $Gpg --no-options --homedir $GpgHome --batch --with-colons --fingerprint 2>$null)
+    $primaries = @(for ($k = 0; $k -lt $pubs.Count; $k++) { if ($pubs[$k] -like 'pub:*') { ($pubs[$k + 1] -split ':')[9] } })
+    if ($primaries.Count -ne 1 -or $primaries[0] -ne $SignerFpr) { Fail "embedded key isn't exactly $SignerFpr" }
+
+    $commitBytes = Invoke-GitBytes @('cat-file', 'commit', $Commit)
+    $text = [Text.Encoding]::Latin1.GetString($commitBytes)         # Latin-1 maps bytes 1:1, so nothing is altered
+    $hdrEnd = $text.IndexOf("`n`n"); if ($hdrEnd -lt 0) { Fail 'commit object has no header end' }
+    $hdr = $text.Substring(0, $hdrEnd + 1); $body = $text.Substring($hdrEnd + 1)
+    if ([regex]::Matches($hdr, '(?m)^gpgsig').Count -ne 1) { Fail 'expected exactly one gpgsig header' }
+    $m = [regex]::Match($hdr, "(?m)^gpgsig (.*)\n((?: .*\n)*)")
+    $sig = $m.Groups[1].Value + "`n" + (($m.Groups[2].Value -split "`n" | Where-Object { $_ -ne '' } | ForEach-Object { $_.Substring(1) }) -join "`n") + "`n"
+    $payload = $hdr.Remove($m.Index, $m.Length) + $body
+    $sigFile = Join-Path $Work 'commit.sig'; $payloadFile = Join-Path $Work 'commit.payload'
+    [IO.File]::WriteAllBytes($sigFile, [Text.Encoding]::Latin1.GetBytes($sig))
+    [IO.File]::WriteAllBytes($payloadFile, [Text.Encoding]::Latin1.GetBytes($payload))
+    $status = @(& $Gpg --no-options --homedir $GpgHome --batch --status-fd 1 --verify $sigFile $payloadFile 2>$null | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) { Fail "signature verification exited $LASTEXITCODE for $Commit" }
+    $failures = $status | Where-Object { $_ -match '^\[GNUPG:\] (BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|NO_PUBKEY) ' }
+    if ($failures) { Fail ("signature failure statuses: " + ($failures -join '; ')) }
+    if (-not ($status | Where-Object { $_ -match '^\[GNUPG:\] GOODSIG ' })) { Fail "no GOODSIG for $Commit" }
+    $valid = @($status | Where-Object { $_ -match '^\[GNUPG:\] VALIDSIG ' })
+    if ($valid.Count -ne 1) { Fail "expected exactly one VALIDSIG, got $($valid.Count)" }
+    if (($valid[0] -split ' ')[-1] -ne $SignerFpr) { Fail "commit $Commit isn't signed by $SignerFpr" }
+    "3. signature: $Commit signed by $SignerFpr (embedded key, fresh gpg home)"
+
+    # ---- 4. Export the signed tree and re-hash it ------------------------------------------------------------------
+    $build = Join-Path $Work 'src'
+    New-Item -ItemType Directory $build | Out-Null
+    $archive = Join-Path $Work 'src.tar'
+    Invoke-Git archive --format=tar -o $archive $Commit collectors/usn
+    if ($LASTEXITCODE -ne 0) { Fail "git archive failed ($LASTEXITCODE)" }
+    & $Tar -x -f $archive -C $build
+    if ($LASTEXITCODE -ne 0) { Fail "tar failed ($LASTEXITCODE)" }
+    $expected = @{}
+    $lsTree = [Text.Encoding]::UTF8.GetString((Invoke-GitBytes @('ls-tree', '-r', '-z', '--full-tree', $Commit, '--', 'collectors/usn')))
+    foreach ($entry in ($lsTree -split "`0" | Where-Object { $_ })) {
+        if ($entry -notmatch '^(\d{6}) (\w+) ([0-9a-f]{40})\t(.+)$') { Fail "unparsed ls-tree entry: $entry" }
+        if ($matches[2] -ne 'blob' -or $matches[1] -notin '100644', '100755') { Fail "refusing $($matches[1]) $($matches[2]) $($matches[4])" }
+        $expected[$matches[4]] = $matches[3]
+    }
+    $files = @(Get-ChildItem -LiteralPath (Join-Path $build 'collectors') -Recurse -Force -File)
+    $rel = @($files | ForEach-Object { $_.FullName.Substring($build.Length + 1) -replace '\\', '/' })
+    $extra = $rel | Where-Object { -not $expected.ContainsKey($_) }
+    $missing = $expected.Keys | Where-Object { $_ -cnotin $rel }
+    if ($extra -or $missing) { Fail ("export differs from the signed tree; extra: $($extra -join ', '); missing: $($missing -join ', ')") }
+    $hashes = @($files.FullName | Invoke-Git hash-object --no-filters --stdin-paths)
+    if ($LASTEXITCODE -ne 0 -or $hashes.Count -ne $files.Count) { Fail 'git hash-object failed' }
+    for ($k = 0; $k -lt $files.Count; $k++) {
+        if ($hashes[$k] -ne $expected[$rel[$k]]) { Fail "export of $($rel[$k]) doesn't match the signed tree" }
+    }
+    "4. export matches the signed tree ($($files.Count) files)"
+
+    # ---- 5. Build (the stated residual: the toolchain under your profile) ------------------------------------------
+    $env:CARGO_HOME = "$env:USERPROFILE\.cargo"; $env:RUSTUP_HOME = "$env:USERPROFILE\.rustup"
+    Push-Location (Join-Path $build 'collectors\usn')
+    try {
+        & $Cargo build --release --locked --target-dir (Join-Path $Work 'target')
+        if ($LASTEXITCODE -ne 0) { Fail "cargo build failed ($LASTEXITCODE)" }
+    } finally { Pop-Location }
+    $built = Join-Path $Work 'target\release\yanantin-usn.exe'
+    "5. built $Commit"
+
+    # ---- 6. Install ------------------------------------------------------------------------------------------------
+    Copy-Item -Force -LiteralPath $built -Destination $Dst
+    Set-ExactAcl $Dst @(@($Admins, 'FullControl'), @($System, 'FullControl'), @($Users, 'ReadAndExecute'))
+    $digest = (Get-FileHash -LiteralPath $Dst -Algorithm SHA256).Hash.ToLower()
+    Add-Content -LiteralPath (Join-Path $DstDir 'install-log.txt') -Value ("{0:o} commit {1} sha256 {2} installer revision 4" -f (Get-Date), $Commit, $digest)
+    "6. installed $Dst sha256 $digest"
+} finally {
+    if ($Work -and (Test-Path -LiteralPath $Work)) { Remove-Item -Recurse -Force -LiteralPath $Work }
+}
+
+# ---- 7. Secure the output tree, keeping its contents ---------------------------------------------------------------
+if (Test-Path -LiteralPath $Runs) {
+    if (Test-Reparse $Runs) { Fail "$Runs is a reparse point" }
+} else {
+    New-Item -ItemType Directory $Runs | Out-Null
+}
 $items = @(Get-Item -LiteralPath $Runs -Force) + @(Get-ChildItem -LiteralPath $Runs -Recurse -Force)
 $reparse = $items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
 if ($reparse) { Fail ("reparse points under ${Runs}: " + (($reparse | ForEach-Object FullName) -join ', ')) }
+foreach ($f in ($items | Where-Object { -not $_.PSIsContainer })) {
+    $links = @(& $Fsutil hardlink list $f.FullName)
+    if ($LASTEXITCODE -ne 0) { Fail "fsutil hardlink list failed for $($f.FullName)" }
+    if ($links.Count -ne 1) { Fail "$($f.FullName) has $($links.Count) hard links; changing its security would change every name" }
+}
 Set-ExactAcl $Runs @(@($Admins, 'FullControl'), @($System, 'FullControl'), @($ReaderSid, 'ReadAndExecute'))
 foreach ($i in ($items | Select-Object -Skip 1)) {
     $acl = if ($i.PSIsContainer) { New-Object Security.AccessControl.DirectorySecurity } else { New-Object Security.AccessControl.FileSecurity }
@@ -190,15 +314,13 @@ foreach ($i in ($items | Select-Object -Skip 1)) {
     $acl.SetOwner($Admins)
     Set-Acl -LiteralPath $i.FullName -AclObject $acl
 }
-"4. secured $Runs ($($items.Count) objects)"
+New-Item -ItemType Directory -Force (Join-Path $Runs 'usn') | Out-Null
+"7. secured $Runs ($($items.Count) objects; no reparse points; single hard links)"
 
-# 5. Verify before trusting any of it, enumerating the tree afresh (not reusing the list step 4 changed, so
-#    anything created meanwhile is checked too).
+# ---- 8. Verify everything afresh -----------------------------------------------------------------------------------
 $now = @(Get-Item -LiteralPath $Runs -Force) + @(Get-ChildItem -LiteralPath $Runs -Recurse -Force)
 $bad = @()
-foreach ($i in $now) {
-    if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { $bad += "$($i.FullName): reparse point" }
-}
+foreach ($i in $now) { if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { $bad += "$($i.FullName): reparse point" } }
 foreach ($path in @($DstDir, $Dst) + ($now | ForEach-Object FullName)) {
     $p = Get-AclProblem $path; if ($p) { $bad += "${path}: $p" }
 }
@@ -206,13 +328,14 @@ foreach ($i in ($now | Select-Object -Skip 1)) {
     $explicit = (Get-Acl -LiteralPath $i.FullName).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])
     if ($explicit.Count -gt 0) { $bad += "$($i.FullName): has explicit entries" }
 }
+if (@(Get-ChildItem -LiteralPath $DstDir -Force | Where-Object { $_.Name -like 'work-*' }).Count) { $bad += "$DstDir still holds a work folder" }
 if ($bad) { Fail ("verification failed:`n  " + ($bad -join "`n  ")) }
-"5. verified: owner and ACL of the binary and all $($now.Count) output objects (enumerated afresh)"
+"8. verified: install folder, binary, and all $($now.Count) output objects (enumerated afresh)"
 
-# 6. The task (the name collision was checked before any change).
+# ---- 9. The task -----------------------------------------------------------------------------------------------------
 $action    = New-ScheduledTaskAction -Execute $Dst -Argument '--volume C:'
 $trigger   = New-ScheduledTaskTrigger -Daily -At 3am
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force:$ReplaceTask | Out-Null
-"6. task ${TaskName}: daily 03:00 as SYSTEM, runs $Dst --volume C:"
+"9. task ${TaskName}: daily 03:00 as SYSTEM, runs $Dst --volume C:"

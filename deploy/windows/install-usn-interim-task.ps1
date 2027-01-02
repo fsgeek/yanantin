@@ -2,7 +2,11 @@
 #
 #   sudo pwsh -NoProfile -File deploy\windows\install-usn-interim-task.ps1 -Commit <full commit id> [-ReplaceTask]
 #
-# Revision 4, 2026-12-31, by the Windows seat. History: revision 1 promoted a binary the sandbox could modify and left
+# Revision 5, 2027-01-01, by the Windows seat: Astra's review 4 found that cargo reads .cargo\config.toml in every
+# ancestor of the build directory up to C:\, and Authenticated Users can create C:\.cargo. Revision 5 guards C:\.cargo,
+# refuses any ancestor cargo/rustup configuration or workspace manifest, pins the toolchain, and also clears the MSVC
+# variables (LINK, CL, LIB, INCLUDE...), which could link foreign code into the binary that then runs as SYSTEM.
+# Revision 4, 2026-12-31. History: revision 1 promoted a binary the sandbox could modify and left
 # the output tree user-owned (GPT-6.3 "Astra", review 1). Revision 2 built from a signed commit (Astra, review 2:
 # exit status, ordering, masks, replacement objects; she approved revision 3 in review 3). Revision 4 answers the
 # steward's HIGH finding: revision 3 ran elevated git against the user-writable clone, whose .git/config and
@@ -13,7 +17,13 @@
 # WHAT AN ELEVATED RUN CAN AND CANNOT SEE
 #   PowerShell profile          not loaded: -NoProfile is required (checked).
 #   PowerShell modules          system folders only ($PSHOME\Modules and Windows PowerShell's); PSModulePath reset first.
-#   Environment                 every GIT_*, CARGO_*, RUSTC*, RUSTFLAGS, RUSTUP_*, GNUPGHOME variable cleared; PATH set.
+#   Environment                 every GIT_*, CARGO_*, RUSTC*, RUSTFLAGS, RUSTDOCFLAGS, RUSTUP_*, GNUPGHOME variable
+#                               cleared, and MSVC's LINK, _LINK_, CL, _CL_, LIB, LIBPATH, INCLUDE; PATH set.
+#   Ancestor cargo/rustup files .cargo\config[.toml], rust-toolchain[.toml], and a [workspace] Cargo.toml in any
+#                               ancestor of the build directory up to C:\: refused if present. C:\.cargo (creatable
+#                               by any authenticated user) is pre-created admin-owned and empty, and LEFT IN PLACE:
+#                               removing it reopens the hole for the next elevated build. The toolchain is pinned
+#                               with RUSTUP_TOOLCHAIN (rustup's own default), which outranks any toolchain file.
 #   The clone's .git/config,    never read. git runs against a fresh bare repo inside the admin-only install folder,
 #     info/attributes, hooks    with the clone's objects attached read-only as an alternate object store.
 #   Global/system git config    off: GIT_CONFIG_GLOBAL=NUL, GIT_CONFIG_SYSTEM=NUL, GIT_CONFIG_NOSYSTEM=1,
@@ -35,6 +45,7 @@
 # hard links); 8 verify everything afresh; 9 register the task. The work folder is deleted at the end either way.
 #
 # Removal: Unregister-ScheduledTask -TaskName 'yanantin-usn-C' -Confirm:$false ; Remove-Item -Recurse 'C:\Program Files\yanantin'
+# (Leave C:\.cargo: it's empty, admin-owned, and protects any later elevated cargo build on this machine.)
 # After a failure, nothing past the failing step ran. Steps 2 and 7 change security; rerunning redoes them. The
 # output tree's Administrators ownership is left in place deliberately. To return it to your ownership:
 #   icacls C:\yanantin-runs /setowner TonyMason /T ; icacls C:\yanantin-runs /reset /T
@@ -49,8 +60,8 @@ $env:PSModulePath = "$PSHOME\Modules;$env:SystemRoot\System32\WindowsPowerShell\
 if (-not ([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-(NoProfile|nop)$' })) {
     throw 'install-usn-interim-task: run with pwsh -NoProfile (a profile would run, elevated, before this script)'
 }
-Get-ChildItem env: | Where-Object { $_.Name -match '^(GIT_|CARGO_|RUSTC|RUSTFLAGS|RUSTUP_|GNUPGHOME$)' } |
-    ForEach-Object { Remove-Item -LiteralPath "env:$($_.Name)" }
+Get-ChildItem env: | Where-Object { $_.Name -match '^(GIT_|CARGO_|RUSTC|RUSTFLAGS|RUSTDOCFLAGS|RUSTUP_|GNUPGHOME$|LINK$|_LINK_$|CL$|_CL_$|LIB$|LIBPATH$|INCLUDE$)' } |
+    ForEach-Object { Remove-Item -LiteralPath "env:$($_.Name)" }   # LINK/CL/LIB/INCLUDE: MSVC options and search paths
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:SystemRoot\System32;$env:SystemRoot"
 
 $SignerFpr = '1E416B1FB63AF88179EE0F38D0CAB9659C950893'   # Yanantin AI (Claude Opus); primary key
@@ -274,8 +285,44 @@ try {
     "4. export matches the signed tree ($($files.Count) files)"
 
     # ---- 5. Build (the stated residual: the toolchain under your profile) ------------------------------------------
+    # Cargo and rustup search the build directory and EVERY ancestor up to the volume root, whatever CARGO_HOME says,
+    # for .cargo\config[.toml] (can name a rustc-wrapper or linker: a command run elevated), rust-toolchain[.toml]
+    # (can name a toolchain path: an arbitrary rustc), and a [workspace] Cargo.toml (can [patch] a dependency).
+    # Authenticated Users can create directories in C:\ (not files), and write inside what they create, so
+    # C:\.cargo is the reachable one (Astra, review 4). It's guarded by an admin-owned, empty C:\.cargo that stays.
+    $srcDir = Join-Path $build 'collectors\usn'
+    $rootAcl = Get-Acl -LiteralPath 'C:\'
+    foreach ($a in $rootAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($a.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        if ($a.IdentityReference -eq $Admins -or $a.IdentityReference -eq $System) { continue }
+        if ($a.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+        $mask = [int64]([int]$a.FileSystemRights) -band 0xFFFFFFFFL
+        # 0x50000002 = ADD_FILE (0x2), GENERIC_ALL (0x10000000), GENERIC_WRITE (0x40000000)
+        if ($mask -band 0x50000002) { Fail ("{0} can create files in C:\ (mask 0x{1:X8}); a root Cargo.toml or rust-toolchain file can't be ruled out" -f $a.IdentityReference, $mask) }
+    }
+    $guard = 'C:\.cargo'
+    try { New-Item -ItemType Directory -Path $guard -ErrorAction Stop | Out-Null; $created = $true } catch { $created = $false }
+    if (-not (Test-Path -LiteralPath $guard -PathType Container)) { Fail "$guard couldn't be created and isn't a directory" }
+    if (Test-Reparse $guard) { Fail "$guard is a reparse point" }
+    if ($created) {
+        Set-ExactAcl $guard @(@($Admins, 'FullControl'), @($System, 'FullControl'), @($Users, 'ReadAndExecute'))
+    } else {
+        $p = Get-AclProblem $guard; if ($p) { Fail "$guard exists and isn't admin-only ($p); remove it and rerun" }
+    }
+    if (@(Get-ChildItem -LiteralPath $guard -Force).Count) { Fail "$guard isn't empty" }
+    $dir = Get-Item -LiteralPath $srcDir
+    while ($dir) {
+        foreach ($name in '.cargo\config', '.cargo\config.toml', 'rust-toolchain', 'rust-toolchain.toml') {
+            if (Test-Path -LiteralPath (Join-Path $dir.FullName $name)) { Fail "found $(Join-Path $dir.FullName $name): cargo/rustup would read it" }
+        }
+        if ($dir.FullName -ne $srcDir -and (Test-Path -LiteralPath (Join-Path $dir.FullName 'Cargo.toml'))) { Fail "found $(Join-Path $dir.FullName 'Cargo.toml'): cargo could adopt the package into it" }
+        $dir = $dir.Parent
+    }
     $env:CARGO_HOME = "$env:USERPROFILE\.cargo"; $env:RUSTUP_HOME = "$env:USERPROFILE\.rustup"
-    Push-Location (Join-Path $build 'collectors\usn')
+    $default = ((& "$env:USERPROFILE\.cargo\bin\rustup.exe" default) -split ' ')[0]   # rustup's global setting (RUSTUP_HOME)
+    if ($default -notmatch '^[\w.-]+$') { Fail "unexpected rustup default: $default" }
+    $env:RUSTUP_TOOLCHAIN = $default   # outranks any directory override or toolchain file
+    Push-Location $srcDir
     try {
         & $Cargo build --release --locked --target-dir (Join-Path $Work 'target')
         if ($LASTEXITCODE -ne 0) { Fail "cargo build failed ($LASTEXITCODE)" }
